@@ -108,7 +108,7 @@ fun CategoriesScreen(
             icon = Icons.AutoMirrored.Filled.Label,
             title = "Danh mục.",
             subtitle = "${categories.size} danh mục",
-            kicker = "Phân loại tự động",
+            kicker = "MemoCap",
             trailingContent = {
                 Button(
                     onClick = {

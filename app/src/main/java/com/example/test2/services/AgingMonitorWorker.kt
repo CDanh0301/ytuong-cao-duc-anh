@@ -1,5 +1,6 @@
 package com.example.test2.services
 
+import android.app.job.JobScheduler
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -46,5 +47,19 @@ class AgingMonitorWorker(
                 AppLogger.w("AgingMonitorWorker", "Failed to schedule daily aging worker", e)
             }
         }
+    }
+}
+
+object AgingJobScheduler {
+    private const val LEGACY_JOB_ID = 2027
+
+    fun schedule(context: Context) {
+        try {
+            val jobScheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+            jobScheduler?.cancel(LEGACY_JOB_ID)
+        } catch (e: Exception) {
+            AppLogger.w("AgingJobScheduler", "Failed cancelling legacy aging job", e)
+        }
+        AgingMonitorWorker.enqueuePeriodic(context)
     }
 }

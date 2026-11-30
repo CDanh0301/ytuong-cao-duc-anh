@@ -10,8 +10,11 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
+import com.example.test2.data.local.prefs.VaultPrefsDataSource
 import com.example.test2.database.AppDatabaseHelper
-import com.example.test2.security.PrivacyVaultManager
+import com.example.test2.di.AppViewModelFactory
+import com.example.test2.security.VaultEvictionGuard
+import com.example.test2.security.VaultManagerImpl
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.repository.PhotoRepository
 import com.example.test2.storage.AndroidFilePersistenceDriver
@@ -55,7 +58,7 @@ class PrivacyVaultSystemDiagnosticTest {
         testStores.add(store)
         return ViewModelProvider(
             store,
-            ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+            AppViewModelFactory(app)
         )[PhotoAppViewModel::class.java]
     }
 
@@ -67,10 +70,11 @@ class PrivacyVaultSystemDiagnosticTest {
         try {
             WorkManager.getInstance(context).cancelAllWork()
         } catch (_: Exception) {}
-        PrivacyVaultManager.setVaultEnabled(context, false)
-        PrivacyVaultManager.setPendingVaultScope(context, null)
-        PrivacyVaultManager.setVaultScope(context, PrivacyVaultManager.SCOPE_ALL)
-        PrivacyVaultManager.clearAllRestoredExempts(context)
+        val vaultManager = VaultManagerImpl(context)
+        vaultManager.setVaultEnabled(false)
+        vaultManager.setPendingVaultScope(null)
+        vaultManager.setVaultScope(VaultPrefsDataSource.SCOPE_ALL)
+        vaultManager.clearAllRestoredExempts()
         File(context.filesDir, "photo_manager_metadata.json.enc").delete()
         File(context.filesDir, "photo_manager_metadata.json").delete()
         File(context.filesDir, "photos").listFiles()?.forEach { it.delete() }
@@ -161,24 +165,25 @@ class PrivacyVaultSystemDiagnosticTest {
             assertFalse("Encrypted metadata JSON must persist and decrypt cleanly", persistedJson.isNullOrBlank())
             Log.i(TAG, "2. AndroidFilePersistenceDriver encrypted persistence PASSED (len=${persistedJson?.length})")
 
+            val vaultManager = VaultManagerImpl(context)
+
             // 3. Verify pendingVaultScope survives in SharedPreferences across process restarts
-            PrivacyVaultManager.setPendingVaultScope(context, PrivacyVaultManager.SCOPE_ALL)
-            assertEquals(PrivacyVaultManager.SCOPE_ALL, PrivacyVaultManager.getPendingVaultScope(context))
-            PrivacyVaultManager.setPendingVaultScope(context, null)
-            assertNull(PrivacyVaultManager.getPendingVaultScope(context))
+            vaultManager.setPendingVaultScope(VaultPrefsDataSource.SCOPE_ALL)
+            assertEquals(VaultPrefsDataSource.SCOPE_ALL, vaultManager.getPendingVaultScope())
+            vaultManager.setPendingVaultScope(null)
+            assertNull(vaultManager.getPendingVaultScope())
             Log.i(TAG, "3. PendingVaultScope persistence PASSED")
 
             // 4. Verify real SystemUI screenshot vaulting + eviction (owner = com.android.systemui)
-            assertTrue("Test requires MANAGE_EXTERNAL_STORAGE pre-granted", PrivacyVaultManager.hasAllFilesAccess(context))
+            assertTrue("Test requires MANAGE_EXTERNAL_STORAGE pre-granted", vaultManager.hasAllFilesAccess())
 
             val scanner = DeviceMediaScanner(context)
             val (sysUiPhoto, physicalPath) = captureSystemScreenshotAndWait(scanner)
             val sourceUri = Uri.parse(sysUiPhoto.filePath)
             val originalBytes = File(physicalPath).readBytes()
 
-            val vaultResult = PrivacyVaultManager.vaultAndEvictScreenshot(
-                context = context,
-                sourceUri = sourceUri,
+            val vaultResult = vaultManager.vaultAndEvictScreenshot(
+                sourceUriString = sourceUri.toString(),
                 sourcePath = physicalPath,
                 originalFileName = sysUiPhoto.fileName
             )
@@ -197,7 +202,7 @@ class PrivacyVaultSystemDiagnosticTest {
             // Verify original external file AND MediaStore row are BOTH evicted
             assertTrue("isOriginalEvicted must be true", vaultResult.isOriginalEvicted)
             assertFalse("External screenshot file must be deleted from disk", File(physicalPath).exists())
-            assertFalse("isInternalEvicting must reset cleanly to false", PrivacyVaultManager.isInternalEvicting.get())
+            assertFalse("isInternalEvicting must reset cleanly to false", VaultEvictionGuard.isInternalEvicting.get())
 
             delay(1000)
             var mediaStoreStillHasRow = false
@@ -231,8 +236,7 @@ class PrivacyVaultSystemDiagnosticTest {
             Log.i(TAG, "5. SQLite syncVaultedPathToQueue & recovery PASSED")
 
             // 6. Verify restoreAndEvictScreenshot restores back to public Pictures/Screenshots and deletes .enc
-            val restoreResult = PrivacyVaultManager.restoreAndEvictScreenshot(
-                context = context,
+            val restoreResult = vaultManager.restoreAndEvictScreenshot(
                 vaultedFilePath = vaultResult.newFilePath,
                 originalFileName = sysUiPhoto.fileName
             )
@@ -264,12 +268,12 @@ class PrivacyVaultSystemDiagnosticTest {
             val scanner = DeviceMediaScanner(context)
             val (sysUiPhoto, physicalPath) = captureSystemScreenshotAndWait(scanner)
 
-            PrivacyVaultManager.setVaultScope(context, PrivacyVaultManager.SCOPE_ALL)
-            PrivacyVaultManager.setVaultEnabled(context, true)
+            val vaultManager = VaultManagerImpl(context)
+            vaultManager.setVaultScope(VaultPrefsDataSource.SCOPE_ALL)
+            vaultManager.setVaultEnabled(true)
 
-            val vaultResult = PrivacyVaultManager.vaultAndEvictScreenshot(
-                context = context,
-                sourceUri = Uri.parse(sysUiPhoto.filePath),
+            val vaultResult = vaultManager.vaultAndEvictScreenshot(
+                sourceUriString = sysUiPhoto.filePath,
                 sourcePath = physicalPath,
                 originalFileName = sysUiPhoto.fileName
             )
@@ -318,7 +322,7 @@ class PrivacyVaultSystemDiagnosticTest {
             Log.i(TAG, "7. MainThread PhotoAppViewModel relaunch with Vault enabled PASSED")
 
             // Cleanup
-            PrivacyVaultManager.setVaultEnabled(context, false)
+            vaultManager.setVaultEnabled(false)
             File(vaultResult.newFilePath).delete()
             dbHelper.purgePhotoData(vaultedPhoto.id)
         }
@@ -342,15 +346,15 @@ class PrivacyVaultSystemDiagnosticTest {
             }
 
             // 2. Enable Vault (SCOPE_NEW_ONLY with early timestamp, matching worst-case re-vault race)
-            PrivacyVaultManager.setVaultScope(context, PrivacyVaultManager.SCOPE_NEW_ONLY)
-            PrivacyVaultManager.setVaultEnabledSince(context, System.currentTimeMillis() - 60_000L)
-            PrivacyVaultManager.setVaultEnabled(context, true)
+            val vaultManager = VaultManagerImpl(context)
+            vaultManager.setVaultScope(VaultPrefsDataSource.SCOPE_NEW_ONLY)
+            vaultManager.setVaultEnabledSince(System.currentTimeMillis() - 60_000L)
+            vaultManager.setVaultEnabled(true)
 
             val vaultedPhotos = mutableListOf<Photo>()
             for ((sysUiPhoto, physicalPath) in capturedPairs) {
-                val res = PrivacyVaultManager.vaultAndEvictScreenshot(
-                    context = context,
-                    sourceUri = Uri.parse(sysUiPhoto.filePath),
+                val res = vaultManager.vaultAndEvictScreenshot(
+                    sourceUriString = sysUiPhoto.filePath,
                     sourcePath = physicalPath,
                     originalFileName = sysUiPhoto.fileName
                 )
@@ -431,7 +435,7 @@ class PrivacyVaultSystemDiagnosticTest {
                 "isVaultEnabled must remain false after 1 restore run (banner=$banner, remainingEnc=${remainingEnc.size}, photos=${viewModel.photos.value.map { it.id + ":" + it.filePath }})",
                 viewModel.isVaultEnabled.value
             )
-            assertFalse("PrivacyVaultManager.isVaultEnabled must be false", PrivacyVaultManager.isVaultEnabled(context))
+            assertFalse("VaultManager.isVaultEnabled must be false", vaultManager.isVaultEnabled())
 
             assertEquals("Zero .enc files must remain after single restoreAllVaultedPhotos run", 0, remainingEnc.size)
 
@@ -445,7 +449,7 @@ class PrivacyVaultSystemDiagnosticTest {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 assertNotNull("Restored URI ${p.filePath} must be readable", bytes)
                 assertTrue("Restored URI ${p.filePath} must be non-empty", bytes!!.isNotEmpty())
-                assertFalse("Should not auto-vault restored photo when vault is off", PrivacyVaultManager.shouldAutoVaultPhoto(context, p.id, p.dateAdded))
+                assertFalse("Should not auto-vault restored photo when vault is off", vaultManager.shouldAutoVaultPhoto(p.id, p.dateAdded))
             }
             Log.i(TAG, "8. Single-run restoreAllVaultedPhotos with active observers PASSED (5/5 stayed outside)")
 
@@ -471,14 +475,15 @@ class PrivacyVaultSystemDiagnosticTest {
             val p1Pair = captureSystemScreenshotAndWait(scanner)
             val p2Pair = captureSystemScreenshotAndWait(scanner)
 
-            PrivacyVaultManager.setVaultScope(context, PrivacyVaultManager.SCOPE_ALL)
-            PrivacyVaultManager.setVaultEnabled(context, true)
+            val vaultManager = VaultManagerImpl(context)
+            vaultManager.setVaultScope(VaultPrefsDataSource.SCOPE_ALL)
+            vaultManager.setVaultEnabled(true)
 
-            val vaulted1 = PrivacyVaultManager.vaultAndEvictScreenshot(
-                context, Uri.parse(p1Pair.first.filePath), p1Pair.second, p1Pair.first.fileName
+            val vaulted1 = vaultManager.vaultAndEvictScreenshot(
+                p1Pair.first.filePath, p1Pair.second, p1Pair.first.fileName
             )!!
-            val vaulted2 = PrivacyVaultManager.vaultAndEvictScreenshot(
-                context, Uri.parse(p2Pair.first.filePath), p2Pair.second, p2Pair.first.fileName
+            val vaulted2 = vaultManager.vaultAndEvictScreenshot(
+                p2Pair.first.filePath, p2Pair.second, p2Pair.first.fileName
             )!!
 
             val photo1 = p1Pair.first.copy(filePath = vaulted1.newFilePath, fileName = vaulted1.newFileName, fileSizeBytes = vaulted1.fileSizeBytes)
@@ -538,7 +543,7 @@ class PrivacyVaultSystemDiagnosticTest {
             assertNotNull("Restored single photo must stay in public MediaStore even when Vault SCOPE_ALL is active", restored1)
             assertFalse(
                 "shouldAutoVaultPhoto must exempt restored single photo",
-                PrivacyVaultManager.shouldAutoVaultPhoto(context, restored1!!.id, restored1.dateAdded)
+                vaultManager.shouldAutoVaultPhoto(restored1!!.id, restored1.dateAdded)
             )
 
             // Re-vaulting explicitly via vaultSinglePhoto must clear exemption and vault it again
@@ -546,14 +551,14 @@ class PrivacyVaultSystemDiagnosticTest {
                 viewModel.vaultSinglePhoto(restored1)
             }
             delay(1500)
-            assertFalse("clearRestoredExempt must happen on explicit vaultSinglePhoto", PrivacyVaultManager.isRestoredExempt(context, restored1.id))
+            assertFalse("clearRestoredExempt must happen on explicit vaultSinglePhoto", vaultManager.isRestoredExempt(restored1.id))
             val encAfterReVault = photosDir.listFiles()?.filter { it.name.endsWith(".enc") } ?: emptyList()
             assertEquals("Both photos should now be encrypted after explicit vaultSinglePhoto", 2, encAfterReVault.size)
 
             Log.i(TAG, "9. Single-photo restore exemption with Vault SCOPE_ALL active PASSED")
 
             // Cleanup
-            PrivacyVaultManager.setVaultEnabled(context, false)
+            vaultManager.setVaultEnabled(false)
             encAfterReVault.forEach { it.delete() }
             dbHelper.purgePhotoData(photo1.id)
             dbHelper.purgePhotoData(photo2.id)

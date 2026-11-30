@@ -1,13 +1,10 @@
 package com.example.test2.ai.cards
 
-import android.content.Context
 import android.graphics.Bitmap
 import com.example.test2.ai.OcrLine
-import com.example.test2.ai.SmartHeuristicParser
 import com.example.test2.ai.VietQrParser
 import com.example.test2.shared.models.ActionCard
 import com.example.test2.shared.models.ActionCardType
-import com.example.test2.shared.utils.VietnameseUtils
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
@@ -62,15 +59,6 @@ object ActionCardExtractorV2 {
         "VNPT Money" to Regex("""(?i)\bVNPT\s*Money\b"""),
         "MoMo" to Regex("""(?i)\b(?:MoMo|Ví\s*MoMo)\b"""),
         "ZaloPay" to Regex("""(?i)\b(?:ZaloPay|Ví\s*ZaloPay)\b""")
-    )
-
-    private val BROAD_EVENT_KEYWORDS = listOf(
-        "lịch hẹn", "lich hen", "lịch khám", "lich kham", "hẹn khám", "tái khám",
-        "thời khóa biểu", "thoi khoa bieu", "lịch thi", "lich thi", "lịch học", "lich hoc", "buổi học", "khai giảng",
-        "hội thảo", "hoi thao", "webinar", "workshop", "hội nghị", "talkshow", "cuộc họp", "cuoc hop", "meeting", "phỏng vấn",
-        "vé concert", "liveshow", "show diễn", "vé xem phim", "suất chiếu", "rạp chiếu", "trận đấu", "vé bóng đá",
-        "chuyến bay", "flight", "vé máy bay", "vé tàu", "vé xe", "check-in", "check-out", "lịch khởi hành", "boarding pass",
-        "tiệc cưới", "lễ thành hôn", "sinh nhật", "kỷ niệm", "tiệc tất niên", "hẹn gặp"
     )
 
     private val EMAIL_REGEX = Regex("(?i)\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
@@ -128,7 +116,7 @@ object ActionCardExtractorV2 {
         }
 
         // 2. Extract text-based cards
-        val textCards = extractCardsFromText(photoId, rawOcrText, photoTitle, ocrLines)
+        val textCards = extractCardsFromText(photoId, rawOcrText, ocrLines)
 
         // Add QR payment card first if found, otherwise keep text payment card
         if (paymentFromQr != null) {
@@ -152,7 +140,6 @@ object ActionCardExtractorV2 {
     fun extractCardsFromText(
         photoId: String,
         rawOcrText: String,
-        photoTitle: String = "",
         ocrLines: List<OcrLine>? = null
     ): List<ActionCard> {
         val cards = mutableListOf<ActionCard>()
@@ -177,9 +164,6 @@ object ActionCardExtractorV2 {
             val contactCards = extractContactCards(photoId, rawOcrText, ocrLines)
             cards.addAll(contactCards)
         } catch (_: Exception) {}
-
-        // 4. Event - Deprecated: Calendar events are managed exclusively via cat_events and Photo.suggestedEventDateMillis
-        // val eventCard = extractEventFromText(photoId, rawOcrText, photoTitle)
 
         val baseTime = System.currentTimeMillis()
         return cards.mapIndexed { index, card ->
@@ -226,14 +210,6 @@ object ActionCardExtractorV2 {
                 createdAt = 0L
             )
         }
-    }
-
-    private fun extractAddressCard(
-        photoId: String,
-        rawOcrText: String,
-        ocrLines: List<OcrLine>?
-    ): ActionCard? {
-        return extractAddressCards(photoId, rawOcrText, ocrLines).firstOrNull()
     }
 
     private fun extractContactCards(
@@ -426,58 +402,6 @@ object ActionCardExtractorV2 {
             type = ActionCardType.PAYMENT,
             title = title,
             subtitle = subtitle,
-            payloadJson = payloadJson,
-            createdAt = 0L
-        )
-    }
-
-    private fun extractEventFromText(photoId: String, text: String, photoTitle: String): ActionCard? {
-        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
-        val isTimetable = SmartHeuristicParser.isTimetableOrSchedule(photoTitle, text)
-        val lowerText = text.lowercase(Locale.getDefault())
-        val unaccText = VietnameseUtils.removeDiacritics(lowerText)
-
-        val hasEventKeyword = BROAD_EVENT_KEYWORDS.any { lowerText.contains(it) || unaccText.contains(it) }
-
-        val parsed = SmartHeuristicParser.parse(text, photoTitle)
-        val dateMillis = parsed.suggestedEventDateMillis ?: SmartHeuristicParser.extractDateTime(text)
-
-        if (!isTimetable && !hasEventKeyword) {
-            return null
-        }
-        if (dateMillis == null && !isTimetable) {
-            return null
-        }
-
-        val titleCandidate = parsed.suggestedEventTitle ?: lines.firstOrNull { line ->
-            val l = line.lowercase(Locale.getDefault())
-            val u = VietnameseUtils.removeDiacritics(l)
-            BROAD_EVENT_KEYWORDS.any { l.contains(it) || u.contains(it) } && line.length in 5..60
-        } ?: lines.firstOrNull { it.length in 5..60 } ?: if (photoTitle.isNotBlank() && !photoTitle.startsWith("Screenshot_", ignoreCase = true)) photoTitle else "Lịch hẹn"
-        val resolvedTitle = if (titleCandidate.startsWith("Screenshot_", ignoreCase = true)) "Lịch hẹn" else titleCandidate
-
-        val resolvedDateMillis = dateMillis ?: System.currentTimeMillis()
-
-        val timeStr = if (dateMillis != null) {
-            val sdf = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-            sdf.format(java.util.Date(dateMillis))
-        } else null
-
-        val payloadJson = JSONObject().apply {
-            put("title", resolvedTitle)
-            put("startTimeMillis", resolvedDateMillis)
-            put("description", parsed.suggestedEventDescription ?: "")
-            put("ev", CardIds.EXTRACTOR_VERSION)
-        }.toString()
-
-        val cardId = CardIds.generateId(photoId, ActionCardType.EVENT, "$resolvedTitle+$resolvedDateMillis")
-
-        return ActionCard(
-            id = cardId,
-            photoId = photoId,
-            type = ActionCardType.EVENT,
-            title = "📅 $resolvedTitle",
-            subtitle = timeStr,
             payloadJson = payloadJson,
             createdAt = 0L
         )

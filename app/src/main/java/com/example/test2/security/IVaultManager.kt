@@ -1,5 +1,20 @@
 package com.example.test2.security
 
+data class VaultResult(
+    val newFilePath: String,
+    val newFileName: String,
+    val fileSizeBytes: Long,
+    val isOriginalEvicted: Boolean
+)
+
+data class RestoreResult(
+    val newUri: String,
+    val newFilePath: String,
+    val newFileName: String,
+    val fileSizeBytes: Long,
+    val newMediaId: Long
+)
+
 /**
  * Pure interface abstracting Privacy Vault encryption, eviction, restoration, and exemption rules
  * without exposing Android UI/Intent/Uri types.

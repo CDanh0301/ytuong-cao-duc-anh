@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,6 +39,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.test2.BuildConfig
 import com.example.test2.shared.models.UserAccountTier
 import com.example.test2.ui.components.AppScreenHeader
 import com.example.test2.ui.theme.AppColors
@@ -55,7 +59,6 @@ fun SettingsScreen(
     accountTier: UserAccountTier,
     isVaultEnabled: Boolean,
     protectedPhotosCount: Int,
-    onToggleTier: (Boolean) -> Unit,
     onToggleVault: (Boolean) -> Unit,
     onRequestRestorePhotos: () -> Unit,
     onPinWidget: () -> Unit,
@@ -80,8 +83,7 @@ fun SettingsScreen(
 
         item {
             AccountTierCard(
-                accountTier = accountTier,
-                onToggleTier = onToggleTier
+                accountTier = accountTier
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
@@ -116,9 +118,45 @@ fun SettingsScreen(
 
 @Composable
 private fun AccountTierCard(
-    accountTier: UserAccountTier,
-    onToggleTier: (Boolean) -> Unit
+    accountTier: UserAccountTier
 ) {
+    var showProDevelopingDialog by remember { mutableStateOf(false) }
+
+    if (showProDevelopingDialog) {
+        AlertDialog(
+            onDismissRequest = { showProDevelopingDialog = false },
+            containerColor = AppColors.SurfaceAlabaster,
+            title = {
+                Text(
+                    text = "Nâng cấp lên Pro",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = AppColors.DeepPineText
+                )
+            },
+            text = {
+                Text(
+                    text = "Chức năng này đang được phát triển.",
+                    fontSize = 14.sp,
+                    color = AppColors.WarmTaupeText,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showProDevelopingDialog = false },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AppColors.ForestTeal,
+                        contentColor = AppColors.SurfaceAlabaster
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(text = "Đã hiểu", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -170,10 +208,10 @@ private fun AccountTierCard(
                             color = AppColors.DeepPineText
                         )
                         Text(
-                            text = if (accountTier.isPro) {
-                                "Không giới hạn quét AI & Bảo vệ PII"
-                            } else {
-                                "50 lượt quét OCR miễn phí mỗi tháng"
+                            text = when {
+                                accountTier.isPro -> "Không giới hạn quét AI & Bảo vệ PII"
+                                accountTier.isQuotaUnlimited -> "Không giới hạn lượt quét AI trong giai đoạn đầu"
+                                else -> "50 lượt quét OCR miễn phí mỗi tháng"
                             },
                             fontSize = 12.sp,
                             color = AppColors.WarmTaupeText,
@@ -183,30 +221,26 @@ private fun AccountTierCard(
                     }
                 }
 
-                if (BuildConfig.DEBUG) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.Center
+                if (!accountTier.isPro) {
+                    Button(
+                        onClick = { showProDevelopingDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AppColors.ForestTeal,
+                            contentColor = AppColors.SurfaceAlabaster
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
                     ) {
-                        Switch(
-                            checked = accountTier.isPro,
-                            onCheckedChange = onToggleTier,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = AppColors.SurfaceAlabaster,
-                                checkedTrackColor = AppColors.ForestTeal,
-                                uncheckedThumbColor = AppColors.SurfaceAlabaster,
-                                uncheckedTrackColor = AppColors.WarmSand,
-                                uncheckedBorderColor = AppColors.BorderSand
-                            )
-                        )
                         Text(
-                            text = "Chế độ Pro (Debug)",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppColors.WarmTaupeText
+                            text = "Nâng cấp lên Pro",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                } else if (accountTier.isPro) {
+                } else {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = AppColors.ForestTeal.copy(alpha = 0.14f)
@@ -225,10 +259,15 @@ private fun AccountTierCard(
             Spacer(modifier = Modifier.height(16.dp))
 
             if (!accountTier.isPro) {
-                val progress = (accountTier.aiScansUsedThisMonth.toFloat() / accountTier.aiScansQuota.toFloat()).coerceIn(0f, 1f)
+                val progress = if (accountTier.isQuotaUnlimited) {
+                    1f
+                } else {
+                    (accountTier.aiScansUsedThisMonth.toFloat() / accountTier.aiScansQuota.toFloat()).coerceIn(0f, 1f)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Lượt dùng AI",
@@ -237,7 +276,11 @@ private fun AccountTierCard(
                         color = AppColors.DeepPineText
                     )
                     Text(
-                        text = "${accountTier.aiScansUsedThisMonth} / ${accountTier.aiScansQuota}",
+                        text = if (accountTier.isQuotaUnlimited) {
+                            "Giai đoạn không giới hạn"
+                        } else {
+                            "${accountTier.aiScansUsedThisMonth} / ${accountTier.aiScansQuota}"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppColors.ForestTeal

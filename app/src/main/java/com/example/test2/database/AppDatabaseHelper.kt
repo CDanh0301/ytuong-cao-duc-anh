@@ -568,8 +568,6 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
     override fun replaceActionCardsForPhoto(photoId: String, cards: List<ActionCard>) =
         actionCardDaoImpl.replaceActionCardsForPhoto(photoId, cards)
 
-    override fun saveActionCards(cards: List<ActionCard>) = actionCardDaoImpl.saveActionCards(cards)
-
     override fun getActionCardsForPhoto(photoId: String): List<ActionCard> =
         actionCardDaoImpl.getActionCardsForPhoto(photoId)
 

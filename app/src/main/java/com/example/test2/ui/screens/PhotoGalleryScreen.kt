@@ -1,8 +1,10 @@
 package com.example.test2.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +16,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,21 +30,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,7 +62,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,10 +73,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -78,8 +92,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import com.example.test2.presentation.gallery.BatchCategoryDialogMode
 import com.example.test2.shared.models.ActionCardType
 import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.DefaultCategories
@@ -87,11 +102,12 @@ import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.models.PhotoFilter
 import com.example.test2.shared.models.UserAccountTier
+import com.example.test2.storage.ImageDisplayTier
 import com.example.test2.ui.GalleryDisplayMode
 import com.example.test2.ui.components.AppScreenHeader
+import com.example.test2.ui.components.rememberPhotoImageRequest
 import com.example.test2.ui.theme.AppColors
 import kotlinx.coroutines.delay
-import java.io.File
 
 @Composable
 fun PhotoGalleryScreen(
@@ -112,7 +128,6 @@ fun PhotoGalleryScreen(
     onPhotoClick: (Photo) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleFavoriteFilter: () -> Unit,
-    onSelectFolder: (String?) -> Unit,
     onSelectCategory: (String?) -> Unit,
     onSearchChange: (String) -> Unit,
     onClearFilters: () -> Unit,
@@ -121,9 +136,16 @@ fun PhotoGalleryScreen(
     activeActionCardType: ActionCardType = ActionCardType.ALL,
     actionCardPhotoCounts: Map<ActionCardType, Int> = emptyMap(),
     onSelectActionCardType: (ActionCardType) -> Unit = {},
+    selectedPhotoIds: Set<String> = emptySet(),
+    onPhotoLongClick: (Photo) -> Unit = {},
+    onToggleSelectPhoto: (String) -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showSemanticSearchDialog by remember { mutableStateOf(false) }
+    val isSelectionMode = selectedPhotoIds.isNotEmpty()
+    val haptic = LocalHapticFeedback.current
     val activeFolder = folders.find { it.id == currentFilter.folderId }
     val activeCategory = categories.find { it.id == currentFilter.categoryId }
 
@@ -178,56 +200,68 @@ fun PhotoGalleryScreen(
                 .background(AppColors.CanvasCream)
                 .padding(bottom = 4.dp)
         ) {
-            AppScreenHeader(
-                icon = Icons.Default.Photo,
-                title = headingTitle,
-                subtitle = "${displayPhotos.size} ảnh",
-                trailingContent = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (currentFilter.onlyFavorites) AppColors.TerracottaLight else AppColors.SurfaceAlabaster)
-                                .border(
-                                    1.dp,
-                                    if (currentFilter.onlyFavorites) AppColors.TerracottaAlert.copy(alpha = 0.4f) else AppColors.BorderSand,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { onToggleFavoriteFilter() },
-                            contentAlignment = Alignment.Center
+            if (isSelectionMode) {
+                val allSelected = displayPhotos.isNotEmpty() && displayPhotos.all { it.id in selectedPhotoIds }
+                SelectionTopBar(
+                    selectedCount = selectedPhotoIds.size,
+                    allSelected = allSelected,
+                    onClearSelection = onClearSelection,
+                    onToggleSelectAll = {
+                        if (allSelected) onClearSelection() else onSelectAll()
+                    }
+                )
+            } else {
+                AppScreenHeader(
+                    icon = Icons.Default.Photo,
+                    title = headingTitle,
+                    subtitle = "${displayPhotos.size} ảnh",
+                    trailingContent = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (currentFilter.onlyFavorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = "Lọc ảnh yêu thích",
-                                tint = if (currentFilter.onlyFavorites) AppColors.TerracottaAlert else AppColors.WarmTaupeText,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-
-                        if (!hasStoragePermission) {
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(AppColors.ForestTeal)
-                                    .clickable { onAddPhotoClick() },
+                                    .background(if (currentFilter.onlyFavorites) AppColors.TerracottaLight else AppColors.SurfaceAlabaster)
+                                    .border(
+                                        1.dp,
+                                        if (currentFilter.onlyFavorites) AppColors.TerracottaAlert.copy(alpha = 0.4f) else AppColors.BorderSand,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable { onToggleFavoriteFilter() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Thêm ảnh",
-                                    tint = AppColors.SurfaceAlabaster,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = if (currentFilter.onlyFavorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = "Lọc ảnh yêu thích",
+                                    tint = if (currentFilter.onlyFavorites) AppColors.TerracottaAlert else AppColors.WarmTaupeText,
+                                    modifier = Modifier.size(19.dp)
                                 )
+                            }
+
+                            if (!hasStoragePermission) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(AppColors.ForestTeal)
+                                        .clickable { onAddPhotoClick() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Thêm ảnh",
+                                        tint = AppColors.SurfaceAlabaster,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
+            }
 
             // Search Bar with Vietnamese IME (Telex/VNI) support
             OutlinedTextField(
@@ -502,7 +536,7 @@ fun PhotoGalleryScreen(
         }
 
         // Graceful Degradation Banner
-        if (!accountTier.isPro && accountTier.aiScansUsedThisMonth >= accountTier.aiScansQuota) {
+        if (!accountTier.isQuotaUnlimited && accountTier.aiScansUsedThisMonth >= accountTier.aiScansQuota) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -765,13 +799,32 @@ fun PhotoGalleryScreen(
 
                 items(displayPhotos, key = { it.id }) { photo ->
                     val semanticScore = semanticMatchScores[photo.id]
+                    val isSelected = photo.id in selectedPhotoIds
+                    val handleClick = {
+                        if (isSelectionMode) {
+                            onToggleSelectPhoto(photo.id)
+                        } else {
+                            onPhotoClick(photo)
+                        }
+                    }
+                    val handleLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (isSelectionMode) {
+                            onToggleSelectPhoto(photo.id)
+                        } else {
+                            onPhotoLongClick(photo)
+                        }
+                    }
                     when (displayMode) {
                         GalleryDisplayMode.BIG_PREVIEW -> {
                             PhotoBigPreviewCard(
                                 photo = photo,
                                 categories = categories,
                                 semanticScore = semanticScore,
-                                onClick = { onPhotoClick(photo) },
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onClick = handleClick,
+                                onLongClick = handleLongClick,
                                 onToggleFavorite = { onToggleFavorite(photo.id) }
                             )
                         }
@@ -780,7 +833,10 @@ fun PhotoGalleryScreen(
                                 photo = photo,
                                 categories = categories,
                                 semanticScore = semanticScore,
-                                onClick = { onPhotoClick(photo) },
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onClick = handleClick,
+                                onLongClick = handleLongClick,
                                 onToggleFavorite = { onToggleFavorite(photo.id) }
                             )
                         }
@@ -790,7 +846,10 @@ fun PhotoGalleryScreen(
                                 categories = categories,
                                 semanticScore = semanticScore,
                                 showTitle = false,
-                                onClick = { onPhotoClick(photo) },
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onClick = handleClick,
+                                onLongClick = handleLongClick,
                                 onToggleFavorite = { onToggleFavorite(photo.id) }
                             )
                         }
@@ -971,62 +1030,20 @@ fun ActionCardTabPill(
     }
 }
 
-@Composable
-fun CategoryPill(
-    name: String,
-    colorHex: String,
-    isActive: Boolean,
-    onClick: () -> Unit
-) {
-    val pillColor = parseHexColor(colorHex)
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(if (isActive) AppColors.ForestTeal else AppColors.SurfaceAlabaster)
-            .border(
-                1.dp,
-                if (isActive) AppColors.ForestTeal else AppColors.BorderSand,
-                RoundedCornerShape(99.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (isActive) AppColors.SurfaceAlabaster else pillColor)
-            )
-            Text(
-                text = name,
-                fontSize = 12.5.sp,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                color = if (isActive) AppColors.SurfaceAlabaster else AppColors.DeepPineText
-            )
-        }
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhotoBigPreviewCard(
     photo: Photo,
     categories: List<Category>,
     semanticScore: Float? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onToggleFavorite: () -> Unit
 ) {
     val photoCategories = categories.filter { it.id in photo.categoryIds }
-    val imageSource = remember(photo.filePath) {
-        if (photo.filePath.startsWith("content://")) {
-            android.net.Uri.parse(photo.filePath)
-        } else {
-            File(photo.filePath)
-        }
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -1034,8 +1051,13 @@ fun PhotoBigPreviewCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, AppColors.BorderSand, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) AppColors.ForestTeal else AppColors.BorderSand,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column {
             Box(
@@ -1045,10 +1067,7 @@ fun PhotoBigPreviewCard(
                     .background(AppColors.WarmSand)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(imageSource)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = photo.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1090,22 +1109,32 @@ fun PhotoBigPreviewCard(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(if (photo.isFavorite) AppColors.SurfaceAlabaster else AppColors.DeepPineText.copy(alpha = 0.45f))
-                        .clickable { onToggleFavorite() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (photo.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Yêu thích",
-                        tint = if (photo.isFavorite) AppColors.TerracottaAlert else Color.White,
-                        modifier = Modifier.size(16.dp)
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        size = 24.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp)
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (photo.isFavorite) AppColors.SurfaceAlabaster else AppColors.DeepPineText.copy(alpha = 0.45f))
+                            .clickable { onToggleFavorite() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (photo.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Yêu thích",
+                            tint = if (photo.isFavorite) AppColors.TerracottaAlert else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 if (photoCategories.isNotEmpty()) {
@@ -1175,22 +1204,20 @@ fun PhotoBigPreviewCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhotoSmallPreviewCard(
     photo: Photo,
     categories: List<Category>,
     semanticScore: Float? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onToggleFavorite: () -> Unit
 ) {
     val photoCategories = categories.filter { it.id in photo.categoryIds }
-    val imageSource = remember(photo.filePath) {
-        if (photo.filePath.startsWith("content://")) {
-            android.net.Uri.parse(photo.filePath)
-        } else {
-            File(photo.filePath)
-        }
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
 
     Card(
         shape = RoundedCornerShape(10.dp),
@@ -1198,8 +1225,13 @@ fun PhotoSmallPreviewCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, AppColors.BorderSand, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) AppColors.ForestTeal else AppColors.BorderSand,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column {
             Box(
@@ -1209,10 +1241,7 @@ fun PhotoSmallPreviewCard(
                     .background(AppColors.WarmSand)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(imageSource)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = photo.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1254,7 +1283,15 @@ fun PhotoSmallPreviewCard(
                     }
                 }
 
-                if (photo.isFavorite) {
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        size = 18.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                    )
+                } else if (photo.isFavorite) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -1300,23 +1337,21 @@ fun PhotoSmallPreviewCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhotoListRowCard(
     photo: Photo,
     categories: List<Category>,
     semanticScore: Float? = null,
     showTitle: Boolean = true,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onToggleFavorite: () -> Unit
 ) {
     val photoCategories = categories.filter { it.id in photo.categoryIds }
-    val imageSource = remember(photo.filePath) {
-        if (photo.filePath.startsWith("content://")) {
-            android.net.Uri.parse(photo.filePath)
-        } else {
-            File(photo.filePath)
-        }
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -1324,8 +1359,13 @@ fun PhotoListRowCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, AppColors.BorderSand, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) AppColors.ForestTeal else AppColors.BorderSand,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             modifier = Modifier
@@ -1340,10 +1380,7 @@ fun PhotoListRowCard(
                     .background(AppColors.WarmSand)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(imageSource)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = photo.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1471,16 +1508,380 @@ fun PhotoListRowCard(
                 }
             }
 
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.size(38.dp)
+            if (isSelectionMode) {
+                SelectionCheckBadge(
+                    isSelected = isSelected,
+                    size = 24.dp,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+            } else {
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = if (photo.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Yêu thích",
+                        tint = if (photo.isFavorite) AppColors.TerracottaAlert else AppColors.WarmMutedText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionTopBar(
+    selectedCount: Int,
+    allSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AppColors.SurfaceAlabaster)
+                    .border(1.dp, AppColors.BorderSand, RoundedCornerShape(14.dp))
+                    .clickable(onClick = onClearSelection),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (photo.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Yêu thích",
-                    tint = if (photo.isFavorite) AppColors.TerracottaAlert else AppColors.WarmMutedText,
-                    modifier = Modifier.size(20.dp)
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Thoát chọn nhiều",
+                    tint = AppColors.DeepPineText,
+                    modifier = Modifier.size(19.dp)
                 )
+            }
+            Column {
+                Text(
+                    text = "Đã chọn $selectedCount ảnh",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppColors.DeepPineText
+                )
+                Text(
+                    text = "Chạm ảnh để thêm hoặc bỏ chọn",
+                    fontSize = 11.5.sp,
+                    color = AppColors.WarmTaupeText
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (allSelected) AppColors.ForestTeal else AppColors.SurfaceAlabaster)
+                .border(
+                    1.dp,
+                    if (allSelected) AppColors.ForestTeal else AppColors.BorderSand,
+                    RoundedCornerShape(12.dp)
+                )
+                .clickable(onClick = onToggleSelectAll)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = if (allSelected) "Bỏ chọn" else "Chọn tất cả",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (allSelected) AppColors.SurfaceAlabaster else AppColors.ForestTeal
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckBadge(
+    isSelected: Boolean,
+    size: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (isSelected) AppColors.ForestTeal else AppColors.DeepPineText.copy(alpha = 0.45f))
+            .border(1.5.dp, Color.White, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Đã chọn",
+                tint = Color.White,
+                modifier = Modifier.size(size * 0.6f)
+            )
+        }
+    }
+}
+
+@Composable
+fun MultiSelectBottomBar(
+    selectedPhotos: List<Photo>,
+    isVaultEnabled: Boolean,
+    onBatchSetFavorite: (Boolean) -> Unit,
+    onOpenAssignCategory: () -> Unit,
+    onOpenRemoveCategory: () -> Unit,
+    onBatchVault: () -> Unit,
+    onBatchDelete: () -> Unit
+) {
+    val allFavorites = selectedPhotos.isNotEmpty() && selectedPhotos.all { it.isFavorite }
+    val hasUnvaultedPhotos = selectedPhotos.any { !it.filePath.endsWith(".enc") }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = AppColors.SurfaceAlabaster,
+        tonalElevation = 8.dp,
+        shadowElevation = 10.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.BorderSand)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BatchBarActionButton(
+                icon = if (allFavorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                label = if (allFavorites) "Bỏ thích" else "Yêu thích",
+                tint = if (allFavorites) AppColors.TerracottaAlert else AppColors.DeepPineText,
+                onClick = { onBatchSetFavorite(!allFavorites) },
+                modifier = Modifier.weight(1f)
+            )
+            BatchBarActionButton(
+                icon = Icons.AutoMirrored.Filled.Label,
+                label = "Gán DM",
+                tint = AppColors.ForestTeal,
+                onClick = onOpenAssignCategory,
+                modifier = Modifier.weight(1f)
+            )
+            BatchBarActionButton(
+                icon = Icons.Default.RemoveCircleOutline,
+                label = "Bỏ DM",
+                tint = AppColors.WarmTaupeText,
+                onClick = onOpenRemoveCategory,
+                modifier = Modifier.weight(1f)
+            )
+            if (isVaultEnabled) {
+                BatchBarActionButton(
+                    icon = Icons.Default.Lock,
+                    label = "Vào Két",
+                    tint = AppColors.ForestTeal,
+                    enabled = hasUnvaultedPhotos,
+                    onClick = onBatchVault,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            BatchBarActionButton(
+                icon = Icons.Outlined.Delete,
+                label = "Xóa",
+                tint = AppColors.TerracottaAlert,
+                onClick = onBatchDelete,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BatchBarActionButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun BatchCategoryPickerDialog(
+    mode: BatchCategoryDialogMode,
+    selectedPhotos: List<Photo>,
+    categories: List<Category>,
+    onSelectCategory: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isAssign = mode == BatchCategoryDialogMode.ASSIGN
+    val categoryCounts = remember(selectedPhotos, categories) {
+        categories.associate { cat ->
+            cat.id to selectedPhotos.count { cat.id in it.categoryIds }
+        }
+    }
+    val visibleCategories = remember(mode, categories, categoryCounts) {
+        if (isAssign) {
+            categories
+        } else {
+            categories.filter { (categoryCounts[it.id] ?: 0) > 0 }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp)),
+            color = AppColors.SurfaceAlabaster,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isAssign) {
+                            "Gán danh mục (${selectedPhotos.size} ảnh)"
+                        } else {
+                            "Bỏ danh mục (${selectedPhotos.size} ảnh)"
+                        },
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppColors.ForestTeal
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Đóng", tint = AppColors.WarmTaupeText)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (isAssign) {
+                        "Chọn danh mục để thêm vào toàn bộ các ảnh đang chọn."
+                    } else {
+                        "Chọn danh mục muốn gỡ khỏi các ảnh đang chọn."
+                    },
+                    fontSize = 12.5.sp,
+                    color = AppColors.WarmTaupeText
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (visibleCategories.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.CanvasCream)
+                            .border(1.dp, AppColors.BorderSand, RoundedCornerShape(14.dp))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Các ảnh đang chọn chưa được gán danh mục nào.",
+                            fontSize = 13.sp,
+                            color = AppColors.WarmTaupeText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        visibleCategories.forEach { category ->
+                            val count = categoryCounts[category.id] ?: 0
+                            val catColor = parseHexColor(category.colorHex)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(AppColors.CanvasCream)
+                                    .border(1.dp, AppColors.BorderSand, RoundedCornerShape(14.dp))
+                                    .clickable { onSelectCategory(category.id) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(catColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = category.name,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.DeepPineText
+                                    )
+                                }
+                                Text(
+                                    text = if (count > 0) "Có ở $count ảnh" else "Chưa gán",
+                                    fontSize = 11.5.sp,
+                                    color = if (count > 0) AppColors.ForestTeal else AppColors.WarmMutedText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Đóng", color = AppColors.WarmTaupeText)
+                    }
+                }
             }
         }
     }

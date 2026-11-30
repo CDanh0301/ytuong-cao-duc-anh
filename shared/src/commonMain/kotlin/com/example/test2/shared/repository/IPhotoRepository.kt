@@ -25,11 +25,9 @@ interface IPhotoRepository {
     suspend fun awaitInitialLoad()
     suspend fun loadInitialData(nowMillis: Long = 0L)
 
-    fun updateFilter(filter: PhotoFilter)
     fun setFolderFilter(folderId: String?)
     fun setCategoryFilter(categoryId: String?)
     fun toggleFavoriteFilter()
-    fun toggleScreenshotsFilter()
     fun setActionCardFilter(actionCardType: ActionCardType?, matchingPhotoIds: Set<String>?)
     fun setSearchQuery(query: String, matchingPhotoIds: Set<String>? = null, dateRange: LongRange? = null)
     fun setSortOption(sortOption: SortOption)
@@ -73,9 +71,10 @@ interface IPhotoRepository {
     fun setCategoryRetentionRule(categoryId: String, retentionDays: Int)
 
     fun batchDeletePhotos(photoIds: List<String>): List<Photo>
-    fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>)
+    fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>): List<Photo>
 
     fun toggleFavorite(photoId: String): Boolean
+    fun setPhotosFavorite(photoIds: Collection<String>, isFavorite: Boolean): Int
 
     fun addPhoto(
         fileName: String,
@@ -103,15 +102,13 @@ interface IPhotoRepository {
     ): Photo?
 
     fun deletePhoto(photoId: String): Photo?
-    fun movePhotosToFolder(photoIds: List<String>, targetFolderId: String)
 
     fun createFolder(name: String, colorHex: String = "#3B82F6", iconName: String = "folder", timestamp: Long = 0L): Folder
-    fun renameFolder(folderId: String, newName: String, colorHex: String? = null, iconName: String? = null): Folder?
-    fun deleteFolder(folderId: String): Boolean
 
     fun createCategory(name: String, colorHex: String = "#6366F1", iconName: String = "tag", timestamp: Long = 0L): Category?
     fun renameCategory(categoryId: String, newName: String, newColorHex: String, newIconName: String? = null): Category?
     fun deleteCategory(categoryId: String): Boolean
     fun assignPhotosToCategory(photoIds: Collection<String>, categoryId: String): Int
+    fun removePhotosFromCategory(photoIds: Collection<String>, categoryId: String): Int
     fun reassignPhotosToCategory(photoIds: Collection<String>, newCategoryId: String): Int
 }

@@ -1,14 +1,17 @@
 package com.example.test2
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -38,8 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -47,7 +48,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.test2.di.AppViewModelFactory
 import com.example.test2.notifications.ScreenshotNotificationHelper
 import com.example.test2.presentation.categories.CategoriesViewModel
+import com.example.test2.presentation.gallery.BatchCategoryDialogMode
+import com.example.test2.presentation.gallery.GalleryUiEvent
 import com.example.test2.presentation.gallery.GalleryViewModel
+import com.example.test2.presentation.housekeeping.HousekeepingUiEvent
 import com.example.test2.presentation.housekeeping.HousekeepingViewModel
 import com.example.test2.presentation.vault.VaultUiEvent
 import com.example.test2.presentation.vault.VaultViewModel
@@ -57,6 +61,7 @@ import com.example.test2.ui.PhotoAppViewModel
 import com.example.test2.ui.SystemBridgeHelper
 import com.example.test2.ui.screens.AllFilesAccessDialog
 import com.example.test2.ui.screens.AppLockScreen
+import com.example.test2.ui.screens.BatchCategoryPickerDialog
 import com.example.test2.ui.screens.CategoriesScreen
 import com.example.test2.ui.screens.ConfirmDeleteDialog
 import com.example.test2.ui.screens.CreateCategoryDialog
@@ -64,6 +69,7 @@ import com.example.test2.ui.screens.DisableVaultConfirmDialog
 import com.example.test2.ui.screens.EnableVaultScopeDialog
 import com.example.test2.ui.screens.HousekeepingScreen
 import com.example.test2.ui.screens.ImageViewerDialog
+import com.example.test2.ui.screens.MultiSelectBottomBar
 import com.example.test2.ui.screens.NoRetroactiveMatchesDialog
 import com.example.test2.ui.screens.PhotoGalleryScreen
 import com.example.test2.ui.screens.PhotoSettingsDialog
@@ -226,21 +232,103 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                val galleryMediaDeleteLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    galleryViewModel.onMediaStoreDeleteResult(result.resultCode == Activity.RESULT_OK)
+                }
+
+                val housekeepingMediaDeleteLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    housekeepingViewModel.onMediaStoreDeleteResult(result.resultCode == Activity.RESULT_OK)
+                }
+
+                LaunchedEffect(galleryViewModel) {
+                    galleryViewModel.events.collect { event ->
+                        when (event) {
+                            is GalleryUiEvent.RequestMediaStoreDelete -> {
+                                val sender = SystemBridgeHelper.buildMediaStoreDeleteIntentSender(
+                                    activity = this@MainActivity,
+                                    uriStrings = event.uriStrings
+                                )
+                                if (sender != null) {
+                                    galleryMediaDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                } else {
+                                    galleryViewModel.onMediaStoreDeleteResult(false)
+                                }
+                            }
+                            is GalleryUiEvent.ShowMessage -> {
+                                Toast.makeText(this@MainActivity, event.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(housekeepingViewModel) {
+                    housekeepingViewModel.events.collect { event ->
+                        when (event) {
+                            is HousekeepingUiEvent.RequestMediaStoreDelete -> {
+                                val sender = SystemBridgeHelper.buildMediaStoreDeleteIntentSender(
+                                    activity = this@MainActivity,
+                                    uriStrings = event.uriStrings
+                                )
+                                if (sender != null) {
+                                    housekeepingMediaDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                } else {
+                                    housekeepingViewModel.onMediaStoreDeleteResult(false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(mainState.activeTab) {
+                    if (mainState.activeTab != AppTab.PHOTOS && galleryState.isSelectionMode) {
+                        galleryViewModel.clearSelection()
+                    }
+                }
+
+                val isGallerySelectionActive = mainState.activeTab == AppTab.PHOTOS && galleryState.isSelectionMode
+                BackHandler(enabled = isGallerySelectionActive) {
+                    galleryViewModel.clearSelection()
+                }
+
                 if (vaultState.isVaultEnabled && !vaultState.isAppUnlocked) {
                     AppLockScreen(
                         onUnlockClick = { vaultViewModel.requestBiometricUnlock() },
                         onBackPressed = { finish() }
                     )
                 } else {
+                    val selectedPhotosList = remember(galleryState.selectedPhotoIds, galleryState.photos) {
+                        if (galleryState.selectedPhotoIds.isEmpty()) emptyList()
+                        else galleryState.photos.filter { it.id in galleryState.selectedPhotoIds }
+                    }
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
                         containerColor = AppColors.CanvasCream,
                         contentWindowInsets = WindowInsets.statusBars,
                         bottomBar = {
-                            LiquidWaveBottomBar(
-                                activeTab = mainState.activeTab,
-                                onSelectTab = { viewModel.setActiveTab(it) }
-                            )
+                            if (isGallerySelectionActive) {
+                                MultiSelectBottomBar(
+                                    selectedPhotos = selectedPhotosList,
+                                    isVaultEnabled = vaultState.isVaultEnabled,
+                                    onBatchSetFavorite = { isFav -> galleryViewModel.batchSetFavorite(isFav) },
+                                    onOpenAssignCategory = { galleryViewModel.openBatchAssignCategoryDialog() },
+                                    onOpenRemoveCategory = { galleryViewModel.openBatchRemoveCategoryDialog() },
+                                    onBatchVault = {
+                                        vaultViewModel.vaultMultiplePhotos(selectedPhotosList) {
+                                            galleryViewModel.clearSelection()
+                                        }
+                                    },
+                                    onBatchDelete = { galleryViewModel.requestBatchDeleteSelected() }
+                                )
+                            } else {
+                                LiquidWaveBottomBar(
+                                    activeTab = mainState.activeTab,
+                                    onSelectTab = { viewModel.setActiveTab(it) }
+                                )
+                            }
                         }
                     ) { innerPadding ->
                         Box(modifier = Modifier.padding(innerPadding)) {
@@ -273,7 +361,6 @@ class MainActivity : FragmentActivity() {
                                             onPhotoClick = { photo -> galleryViewModel.viewPhoto(photo) },
                                             onToggleFavorite = { photoId -> galleryViewModel.toggleFavorite(photoId) },
                                             onToggleFavoriteFilter = { galleryViewModel.toggleFavoriteFilter() },
-                                            onSelectFolder = { galleryViewModel.filterByFolder(it) },
                                             onSelectCategory = { galleryViewModel.filterByCategory(it) },
                                             onSearchChange = { galleryViewModel.setSearchQuery(it) },
                                             onClearFilters = { galleryViewModel.clearFilters() },
@@ -283,6 +370,11 @@ class MainActivity : FragmentActivity() {
                                             semanticMatchScores = galleryState.semanticMatchScores,
                                             isVectorIndexing = galleryState.isVectorIndexing,
                                             onToggleTier = { galleryViewModel.toggleUserTier(it) },
+                                            selectedPhotoIds = galleryState.selectedPhotoIds,
+                                            onPhotoLongClick = { photo -> galleryViewModel.enterSelectionMode(photo.id) },
+                                            onToggleSelectPhoto = { photoId -> galleryViewModel.togglePhotoSelection(photoId) },
+                                            onSelectAll = { galleryViewModel.selectAllVisible() },
+                                            onClearSelection = { galleryViewModel.clearSelection() },
                                             onAddPhotoClick = {
                                                 photoPickerLauncher.launch(
                                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -313,8 +405,11 @@ class MainActivity : FragmentActivity() {
                                             onToggleEventsExpanded = { housekeepingViewModel.toggleEventsExpanded() },
                                             isClutterExpanded = housekeepingState.isClutterExpanded,
                                             onToggleClutterExpanded = { housekeepingViewModel.toggleClutterExpanded() },
-                                            onCleanClutter = { housekeepingViewModel.cleanAgingScreenshots(it) },
-                                            onDeleteSinglePhoto = { galleryViewModel.setPhotoToDelete(it) },
+                                            onCleanClutter = { housekeepingViewModel.requestCleanClutter(it) },
+                                            pendingConfirmCleanPhotos = housekeepingState.pendingConfirmCleanPhotos,
+                                            onConfirmCleanClutter = { housekeepingViewModel.confirmCleanClutter() },
+                                            onDismissCleanClutter = { housekeepingViewModel.dismissConfirmCleanClutter() },
+                                            onDeleteSinglePhoto = { galleryViewModel.requestDeletePhoto(it) },
                                             onAddToCalendar = { photo ->
                                                 if (ActionCardIntentHelper.launchCalendarForPhoto(this@MainActivity, photo)) {
                                                     housekeepingViewModel.markReminderCreated(photo.id)
@@ -336,7 +431,6 @@ class MainActivity : FragmentActivity() {
                                             accountTier = housekeepingState.accountTier,
                                             isVaultEnabled = vaultState.isVaultEnabled,
                                             protectedPhotosCount = vaultState.protectedPhotoCount,
-                                            onToggleTier = { galleryViewModel.toggleUserTier(it) },
                                             onToggleVault = { vaultViewModel.setVaultEnabled(it) },
                                             onRequestRestorePhotos = { vaultViewModel.requestDisableVault() },
                                             onPinWidget = {
@@ -383,14 +477,30 @@ class MainActivity : FragmentActivity() {
                             photo = photo,
                             folders = galleryState.folders,
                             categories = galleryState.categories,
+                            isVaultEnabled = vaultState.isVaultEnabled,
                             onDismiss = { galleryViewModel.closePhotoSettings() },
                             onSave = { title, description, folderId, categoryIds, isFav ->
                                 galleryViewModel.updatePhotoDetails(photo.id, title, description, folderId, categoryIds, isFav)
                             },
-                            onDelete = { galleryViewModel.setPhotoToDelete(it) },
+                            onDelete = { galleryViewModel.requestDeletePhoto(it) },
                             onScanPhoto = { pId -> galleryViewModel.scanSinglePhoto(pId) },
                             onRestoreSinglePhoto = { photoToRestore -> vaultViewModel.restoreSinglePhoto(photoToRestore) },
                             onVaultSinglePhoto = { photoToVault -> vaultViewModel.vaultSinglePhoto(photoToVault) }
+                        )
+                    }
+
+                    galleryState.batchCategoryDialogMode?.let { mode ->
+                        BatchCategoryPickerDialog(
+                            mode = mode,
+                            selectedPhotos = selectedPhotosList,
+                            categories = galleryState.categories,
+                            onSelectCategory = { categoryId ->
+                                when (mode) {
+                                    BatchCategoryDialogMode.ASSIGN -> galleryViewModel.batchAssignCategory(categoryId)
+                                    BatchCategoryDialogMode.REMOVE -> galleryViewModel.batchRemoveCategory(categoryId)
+                                }
+                            },
+                            onDismiss = { galleryViewModel.dismissBatchCategoryDialog() }
                         )
                     }
 
@@ -441,12 +551,19 @@ class MainActivity : FragmentActivity() {
                         )
                     }
 
-                    galleryState.photoToDelete?.let { photo ->
+                    if (galleryState.photosToConfirmDelete.isNotEmpty()) {
+                        val targets = galleryState.photosToConfirmDelete
+                        val titleText = if (targets.size == 1) "Xóa ảnh?" else "Xóa ${targets.size} ảnh?"
+                        val messageText = if (targets.size == 1) {
+                            "Bạn có chắc chắn muốn xóa '${targets.first().title}'? Ảnh sẽ bị xóa vĩnh viễn khỏi thiết bị và không thể hoàn tác."
+                        } else {
+                            "Bạn có chắc chắn muốn xóa ${targets.size} ảnh đã chọn? Ảnh sẽ bị xóa vĩnh viễn khỏi thiết bị và không thể hoàn tác."
+                        }
                         ConfirmDeleteDialog(
-                            title = "Xóa ảnh?",
-                            message = "Bạn có chắc chắn muốn xóa '${photo.title}'? Hành động này không thể hoàn tác.",
-                            onDismiss = { galleryViewModel.setPhotoToDelete(null) },
-                            onConfirm = { galleryViewModel.deletePhotoConfirmed(photo) }
+                            title = titleText,
+                            message = messageText,
+                            onDismiss = { galleryViewModel.dismissConfirmDelete() },
+                            onConfirm = { galleryViewModel.confirmPendingDelete() }
                         )
                     }
                 }

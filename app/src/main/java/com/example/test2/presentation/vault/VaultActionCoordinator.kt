@@ -165,4 +165,44 @@ class VaultActionCoordinator(
             }
         }
     }
+
+    fun vaultMultiplePhotos(
+        photos: List<Photo>,
+        coroutineScope: CoroutineScope,
+        onCompleted: () -> Unit = {}
+    ) {
+        if (photos.isEmpty()) return
+        if (!vaultManager.hasAllFilesAccess()) {
+            vaultState.showAllFilesAccessDialog.value = true
+            return
+        }
+        if (!deviceSecurity.isDeviceSecure()) {
+            vaultState.showRequireDeviceLockDialog.value = true
+            return
+        }
+        coroutineScope.launch(Dispatchers.IO) {
+            val result = orchestrator.scanLock.withLock {
+                vaultPhotoUseCase.vaultPhotos(photos).getOrNull()
+            }
+            if (result != null && result.successCount > 0) {
+                vaultState.isVaultEnabled.value = true
+                vaultState.isAppUnlocked.value = true
+                metadataSync.markMetadataDirty()
+                widgetPort.updateAll()
+                orchestrator.refreshActionCardCounts()
+                val msg = if (result.failedCount == 0) {
+                    "Đã chuyển ${result.successCount} ảnh vào Két bảo mật an toàn"
+                } else {
+                    "Đã chuyển ${result.successCount} ảnh vào Két (${result.failedCount} ảnh thất bại)"
+                }
+                vaultState.showRestoreSuccessBanner.value = msg
+                onCompleted()
+            } else if (result != null && result.skippedCount == photos.size) {
+                vaultState.showRestoreSuccessBanner.value = "Các ảnh đã chọn đều đã nằm trong Két bảo mật."
+                onCompleted()
+            } else {
+                vaultState.showRestoreSuccessBanner.value = "Không thể đưa các ảnh đã chọn vào Két bảo mật."
+            }
+        }
+    }
 }

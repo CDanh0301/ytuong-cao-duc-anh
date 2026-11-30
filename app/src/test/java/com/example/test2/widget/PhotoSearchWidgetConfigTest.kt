@@ -54,7 +54,6 @@ class PhotoSearchWidgetConfigTest {
             "widget_bg_fill",
             "widget_bg_stroke",
             "widget_divider",
-            "widget_text_primary",
             "widget_text_hint",
             "widget_icon_primary",
             "widget_icon_muted",
@@ -75,8 +74,7 @@ class PhotoSearchWidgetConfigTest {
         assertTrue(lightColors.contains("#E6FFFFFF"))
 
         val defaultStrings = resolveAppPath("src/main/res/values/strings.xml").readText(Charsets.UTF_8)
-        val viStrings = resolveAppPath("src/main/res/values-vi/strings.xml").readText(Charsets.UTF_8)
-        for (stringsText in listOf(defaultStrings, viStrings)) {
+        for (stringsText in listOf(defaultStrings)) {
             assertTrue(stringsText.contains("name=\"search_bar_hint\""))
             assertTrue(stringsText.contains("name=\"widget_search_description\""))
             assertTrue(stringsText.contains("name=\"widget_chip_address\""))

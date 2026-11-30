@@ -1,8 +1,11 @@
 package com.example.test2.ui
 
+import android.app.RecoverableSecurityException
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.biometric.BiometricPrompt
@@ -11,8 +14,8 @@ import com.example.test2.security.DeviceAuthManager
 import com.example.test2.util.AppLogger
 
 /**
- * UI-layer bridge for Android system Activities, biometric prompts, and Settings intents
- * so Activities stay free of direct security/manager plumbing.
+ * UI-layer bridge for Android system Activities, biometric prompts, MediaStore delete requests,
+ * and Settings intents so Activities stay free of direct security/manager plumbing.
  */
 object SystemBridgeHelper {
 
@@ -30,6 +33,39 @@ object SystemBridgeHelper {
                 }
             }
         )
+    }
+
+    fun buildMediaStoreDeleteIntentSender(
+        activity: FragmentActivity,
+        uriStrings: List<String>
+    ): IntentSender? {
+        if (uriStrings.isEmpty()) return null
+        val uris = uriStrings.mapNotNull {
+            try {
+                Uri.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (uris.isEmpty()) return null
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                MediaStore.createDeleteRequest(activity.contentResolver, uris).intentSender
+            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                try {
+                    activity.contentResolver.delete(uris.first(), null, null)
+                    null
+                } catch (rse: RecoverableSecurityException) {
+                    rse.userAction.actionIntent.intentSender
+                }
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            AppLogger.w("SystemBridgeHelper", "Failed creating MediaStore delete request", e)
+            null
+        }
     }
 
     fun openManageAllFilesSettings(activity: FragmentActivity) {

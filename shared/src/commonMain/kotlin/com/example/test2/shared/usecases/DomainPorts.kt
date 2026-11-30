@@ -10,7 +10,15 @@ import kotlinx.coroutines.flow.Flow
 data class DeviceScanOutput(
     val photos: List<Photo>,
     val folders: List<Folder>,
-    val physicalPaths: Map<String, String> = emptyMap()
+    val physicalPaths: Map<String, String> = emptyMap(),
+    val scanSucceeded: Boolean = true
+)
+
+data class MediaStoreDeleteResult(
+    val deletedUris: List<String> = emptyList(),
+    val missingUris: List<String> = emptyList(),
+    val consentRequiredUris: List<String> = emptyList(),
+    val failedUris: List<String> = emptyList()
 )
 
 data class VaultedFileResult(
@@ -114,6 +122,11 @@ interface QueueSyncPort {
 interface PhotoStorageCleanerPort {
     suspend fun deletePhysicalFile(filePath: String): Boolean
     fun purgePhotoData(photoId: String)
+    suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean = false
+    suspend fun deleteMediaStoreItems(uriStrings: List<String>): MediaStoreDeleteResult =
+        MediaStoreDeleteResult(deletedUris = uriStrings)
+    fun beginInternalMediaChange() {}
+    fun endInternalMediaChange() {}
 }
 
 interface SemanticSearchPort {
@@ -150,17 +163,6 @@ interface PhotoImportPort {
     suspend fun processOnDevice(photo: Photo, targetFolderId: String?, targetCategoryIds: Set<String>)
 }
 
-data class CloudAiConfigData(
-    val apiKey: String,
-    val modelName: String,
-    val customEndpoint: String,
-    val isEnabled: Boolean,
-    val proxyBaseUrl: String = ""
-) {
-    fun isCloudReady(): Boolean = isEnabled &&
-        (proxyBaseUrl.isNotBlank() || customEndpoint.isNotBlank() || apiKey.isNotBlank())
-}
-
 interface ActionCardPort {
     fun getActionCardsForPhoto(photoId: String): List<ActionCard>
     fun getPhotoIdsByActionCardType(type: ActionCardType): Set<String>
@@ -179,11 +181,6 @@ interface WidgetPort {
 
 interface DeviceSecurityPort {
     fun isDeviceSecure(): Boolean
-}
-
-interface CloudAiConfigPort {
-    fun getConfig(): CloudAiConfigData
-    fun saveConfig(apiKey: String, modelName: String, customEndpoint: String, enabled: Boolean)
 }
 
 interface BackgroundSyncPort {

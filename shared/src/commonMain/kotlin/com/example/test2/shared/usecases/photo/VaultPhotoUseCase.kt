@@ -19,6 +19,12 @@ data class RestoreAllResult(
     val vaultEnabled: Boolean
 )
 
+data class VaultBatchResult(
+    val successCount: Int,
+    val skippedCount: Int,
+    val failedCount: Int
+)
+
 /**
  * Use case encapsulating single-photo and batch Privacy Vault encryption and restoration flows.
  */
@@ -64,6 +70,71 @@ class VaultPhotoUseCase(
             delay(300)
             vaultPort.endInternalEviction()
         }
+    }
+
+    suspend fun vaultPhotos(
+        photos: List<Photo>,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<VaultBatchResult> {
+        if (!vaultPort.hasAllFilesAccess()) {
+            return Result.failure(IllegalStateException("All files access permission required"))
+        }
+        repository.awaitInitialLoad()
+        val eligible = photos.filterNot { it.filePath.endsWith(".enc") }
+        val skippedCount = photos.size - eligible.size
+        if (eligible.isEmpty()) {
+            return Result.success(VaultBatchResult(successCount = 0, skippedCount = skippedCount, failedCount = 0))
+        }
+
+        onProgress(0, eligible.size)
+        var successCount = 0
+        var failedCount = 0
+
+        vaultPort.beginInternalEviction()
+        try {
+            for (photo in eligible) {
+                vaultPort.clearRestoredExempt(photo.id)
+                val uriStr = if (photo.filePath.startsWith("content://")) photo.filePath else null
+                val vaulted = vaultPort.vaultAndEvictScreenshot(
+                    sourceUriString = uriStr,
+                    sourcePath = photo.filePath,
+                    originalFileName = photo.fileName
+                )
+                if (vaulted != null) {
+                    queueSyncPort.syncVaultedPathToQueue(
+                        photoId = photo.id,
+                        newFilePath = vaulted.newFilePath,
+                        dateAdded = photo.dateAdded,
+                        photoTitle = photo.title,
+                        originalFileName = photo.fileName
+                    )
+                    repository.updatePhotoStoragePath(
+                        photoId = photo.id,
+                        newFilePath = vaulted.newFilePath,
+                        newFileName = vaulted.newFileName,
+                        newFileSizeBytes = vaulted.fileSizeBytes
+                    )
+                    successCount++
+                } else {
+                    failedCount++
+                }
+                onProgress(successCount + failedCount, eligible.size)
+            }
+            if (successCount > 0) {
+                vaultPort.setVaultEnabled(true)
+            }
+        } finally {
+            delay(300)
+            vaultPort.endInternalEviction()
+        }
+
+        return Result.success(
+            VaultBatchResult(
+                successCount = successCount,
+                skippedCount = skippedCount,
+                failedCount = failedCount
+            )
+        )
     }
 
     suspend fun restorePhoto(photo: Photo): Result<RestoreSingleResult> {

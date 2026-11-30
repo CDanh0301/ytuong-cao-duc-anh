@@ -2,7 +2,6 @@ package com.example.test2.ai
 
 import com.example.test2.shared.models.ActionCardType
 import com.example.test2.shared.models.Photo
-import com.example.test2.shared.models.PhotoFilter
 import com.example.test2.shared.repository.PhotoRepository
 import org.json.JSONObject
 import org.junit.Assert.assertEquals

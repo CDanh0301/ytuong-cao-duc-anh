@@ -130,10 +130,10 @@ class PhotoSearchWidgetProvider : AppWidgetProvider() {
                 setViewVisibility(R.id.widget_vault_lock_icon, if (state.isVaultEnabled) View.VISIBLE else View.GONE)
 
                 val searchPendingIntent = createSearchPendingIntent(context)
-                setOnClickPendingIntent(R.id.widget_search_row, searchPendingIntent)
                 if (!expanded) {
                     setOnClickPendingIntent(R.id.widget_root, searchPendingIntent)
                 } else {
+                    setOnClickPendingIntent(R.id.widget_search_row, searchPendingIntent)
                     setTextViewText(
                         R.id.widget_chip_address,
                         formatChipLabel(context.getString(R.string.widget_chip_address), state.addressCount)
@@ -239,15 +239,6 @@ object PhotoSearchWidgetUpdater {
                 appWidgetManager.updateAppWidget(widgetId, views)
             }
         } catch (_: Exception) {
-        }
-    }
-
-    fun isRequestPinSupported(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        return try {
-            AppWidgetManager.getInstance(context)?.isRequestPinAppWidgetSupported == true
-        } catch (_: Exception) {
-            false
         }
     }
 

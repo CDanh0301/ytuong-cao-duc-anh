@@ -54,8 +54,6 @@ import androidx.compose.ui.text.intl.Locale as ComposeLocale
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
@@ -78,7 +76,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -101,8 +98,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import android.net.Uri
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Directions
@@ -112,16 +107,17 @@ import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil.compose.AsyncImagePainter
 import com.example.test2.shared.models.ActionCard
 import com.example.test2.shared.models.ActionCardType
 import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
+import com.example.test2.storage.ImageDisplayTier
 import com.example.test2.ui.ActionCardIntentHelper
+import com.example.test2.ui.components.rememberPhotoImageRequest
 import com.example.test2.ui.theme.AppColors
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -153,6 +149,7 @@ fun ZoomableImage(
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var isWaitingWithoutPlaceholder by remember(photo.id) { mutableStateOf(false) }
 
     LaunchedEffect(photo.id) {
         scale = 1f
@@ -160,13 +157,7 @@ fun ZoomableImage(
         onZoomStateChanged(false)
     }
 
-    val imageSource = remember(photo.filePath) {
-        if (photo.filePath.startsWith("content://")) {
-            android.net.Uri.parse(photo.filePath)
-        } else {
-            File(photo.filePath)
-        }
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.FULL)
 
     Box(
         modifier = Modifier
@@ -288,12 +279,12 @@ fun ZoomableImage(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(imageSource)
-                .crossfade(true)
-                .build(),
+            model = imageRequest,
             contentDescription = photo.title,
             contentScale = ContentScale.Fit,
+            onState = { state ->
+                isWaitingWithoutPlaceholder = state is AsyncImagePainter.State.Loading && state.painter == null
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -303,6 +294,13 @@ fun ZoomableImage(
                     translationY = offset.y
                 }
         )
+        if (isWaitingWithoutPlaceholder) {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.75f),
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(32.dp)
+            )
+        }
     }
 }
 
@@ -383,6 +381,7 @@ fun ImageViewerDialog(
             // Horizontal Pager for swiping between photos (swipe disabled when zoomed in or when dismissing)
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 1,
                 userScrollEnabled = !isCurrentPhotoZoomed && dismissOffsetY.value == 0f && !isActionDrawerExpanded,
                 modifier = Modifier
                     .fillMaxSize()
@@ -814,6 +813,7 @@ fun PhotoSettingsDialog(
     photo: Photo,
     folders: List<Folder>,
     categories: List<Category>,
+    isVaultEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (title: String, description: String, folderId: String, categoryIds: Set<String>, isFavorite: Boolean) -> Unit,
     onDelete: (Photo) -> Unit,
@@ -1062,77 +1062,80 @@ fun PhotoSettingsDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Privacy Vault Single Photo Action (Vault / Restore)
+                // Privacy Vault Single Photo Action (only show Vault button when Vault is enabled; always allow restoring already-vaulted .enc)
                 val isVaulted = photo.filePath.endsWith(".enc")
-                var showVaultConfirmDialog by remember { mutableStateOf(false) }
+                val canShowVaultAction = isVaulted || isVaultEnabled
+                if (canShowVaultAction) {
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedButton(
-                    onClick = { showVaultConfirmDialog = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.BorderSand),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = if (isVaulted) AppColors.OchreGoldDark else AppColors.ForestTeal
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isVaulted) Icons.Outlined.LockOpen else Icons.Default.Lock,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isVaulted) "Khôi phục ảnh về Bộ sưu tập" else "Chuyển ảnh vào Két bảo mật",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                    var showVaultConfirmDialog by remember { mutableStateOf(false) }
 
-                if (showVaultConfirmDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showVaultConfirmDialog = false },
-                        containerColor = AppColors.SurfaceAlabaster,
-                        title = {
-                            Text(
-                                text = if (isVaulted) "Khôi phục ảnh về máy?" else "Chuyển vào Két bảo mật?",
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AppColors.DeepPineText
-                            )
-                        },
-                        text = {
-                            Text(
-                                text = if (isVaulted)
-                                    "Ảnh sẽ được giải mã và lưu lại vào thư viện ảnh công khai của thiết bị."
-                                else
-                                    "Ảnh sẽ được mã hóa an toàn và chỉ có thể truy cập khi mở khóa ứng dụng.",
-                                color = AppColors.WarmTaupeText
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    showVaultConfirmDialog = false
-                                    onDismiss()
-                                    if (isVaulted) {
-                                        onRestoreSinglePhoto?.invoke(photo)
-                                    } else {
-                                        onVaultSinglePhoto?.invoke(photo)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.ForestTeal)
-                            ) {
-                                Text("Đồng ý")
+                    OutlinedButton(
+                        onClick = { showVaultConfirmDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.BorderSand),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (isVaulted) AppColors.OchreGoldDark else AppColors.ForestTeal
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isVaulted) Icons.Outlined.LockOpen else Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isVaulted) "Khôi phục ảnh về Bộ sưu tập" else "Chuyển ảnh vào Két bảo mật",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (showVaultConfirmDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showVaultConfirmDialog = false },
+                            containerColor = AppColors.SurfaceAlabaster,
+                            title = {
+                                Text(
+                                    text = if (isVaulted) "Khôi phục ảnh về máy?" else "Chuyển vào Két bảo mật?",
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppColors.DeepPineText
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = if (isVaulted)
+                                        "Ảnh sẽ được giải mã và lưu lại vào thư viện ảnh công khai của thiết bị."
+                                    else
+                                        "Ảnh sẽ được mã hóa an toàn và chỉ có thể truy cập khi mở khóa ứng dụng.",
+                                    color = AppColors.WarmTaupeText
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showVaultConfirmDialog = false
+                                        onDismiss()
+                                        if (isVaulted) {
+                                            onRestoreSinglePhoto?.invoke(photo)
+                                        } else {
+                                            onVaultSinglePhoto?.invoke(photo)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.ForestTeal)
+                                ) {
+                                    Text("Đồng ý")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showVaultConfirmDialog = false }) {
+                                    Text("Hủy", color = AppColors.WarmTaupeText)
+                                }
                             }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showVaultConfirmDialog = false }) {
-                                Text("Hủy", color = AppColors.WarmTaupeText)
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1406,11 +1409,9 @@ fun QrPreviewDialog(
                         .border(1.dp, AppColors.BorderSand, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
+                    val qrImageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.FULL)
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(if (photo.filePath.startsWith("content://")) Uri.parse(photo.filePath) else File(photo.filePath))
-                            .crossfade(true)
-                            .build(),
+                        model = qrImageRequest,
                         contentDescription = "Mã QR",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize().padding(10.dp)

@@ -4,7 +4,6 @@
     <color name="widget_bg_fill">#D91E293B</color>
     <color name="widget_bg_stroke">#33FFFFFF</color>
     <color name="widget_divider">#26FFFFFF</color>
-    <color name="widget_text_primary">#F8FAFC</color>
     <color name="widget_text_hint">#CBD5E1</color>
     <color name="widget_icon_primary">#60A5FA</color>
     <color name="widget_icon_muted">#94A3B8</color>

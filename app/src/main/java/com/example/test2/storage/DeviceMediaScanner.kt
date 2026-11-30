@@ -14,7 +14,8 @@ import kotlinx.coroutines.withContext
 data class DeviceScanResult(
     val photos: List<Photo>,
     val folders: List<Folder>,
-    val physicalPaths: Map<String, String> = emptyMap()
+    val physicalPaths: Map<String, String> = emptyMap(),
+    val scanSucceeded: Boolean = true
 )
 
 class DeviceMediaScanner(private val context: Context) {
@@ -40,18 +41,23 @@ class DeviceMediaScanner(private val context: Context) {
         val folderNames = mutableSetOf<String>()
         val physicalPaths = mutableMapOf<String, String>()
 
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_MODIFIED,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.DATA
-        )
+        val projection = buildList {
+            add(MediaStore.Images.Media._ID)
+            add(MediaStore.Images.Media.DISPLAY_NAME)
+            add(MediaStore.Images.Media.DATE_ADDED)
+            add(MediaStore.Images.Media.DATE_TAKEN)
+            add(MediaStore.Images.Media.DATE_MODIFIED)
+            add(MediaStore.Images.Media.SIZE)
+            add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            add(MediaStore.Images.Media.DATA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.MediaColumns.IS_TRASHED)
+                add(MediaStore.MediaColumns.IS_PENDING)
+            }
+        }.toTypedArray()
 
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
+        var scanSucceeded = false
 
         try {
             val query = context.contentResolver.query(
@@ -62,6 +68,10 @@ class DeviceMediaScanner(private val context: Context) {
                 sortOrder
             )
 
+            if (query != null) {
+                scanSucceeded = true
+            }
+
             query?.use { cursor ->
                 val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
@@ -71,8 +81,17 @@ class DeviceMediaScanner(private val context: Context) {
                 val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
                 val bucketColumn = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 val dataColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                val trashedColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                } else -1
+                val pendingColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else -1
 
                 while (cursor.moveToNext()) {
+                    if (trashedColumn >= 0 && cursor.getInt(trashedColumn) == 1) continue
+                    if (pendingColumn >= 0 && cursor.getInt(pendingColumn) == 1) continue
+
                     val id = cursor.getLong(idColumn)
                     val name = cursor.getString(nameColumn) ?: "IMG_$id.jpg"
                     val dateAddedSeconds = cursor.getLong(dateColumn)
@@ -88,6 +107,7 @@ class DeviceMediaScanner(private val context: Context) {
                         dateModifiedSec = dateModifiedSeconds
                     )
                     val size = cursor.getLong(sizeColumn)
+                    if (size <= 0L) continue
                     val bucketName = if (bucketColumn >= 0) cursor.getString(bucketColumn) else null
                     val cleanFolder = if (bucketName.isNullOrBlank()) "Ảnh chụp màn hình" else bucketName.trim()
                     val dataPath = if (dataColumn >= 0) cursor.getString(dataColumn) ?: "" else ""
@@ -164,7 +184,8 @@ class DeviceMediaScanner(private val context: Context) {
         DeviceScanResult(
             photos = photos.sortedWith(PhotoComparators.chronologicalDescComparator),
             folders = folders,
-            physicalPaths = physicalPaths
+            physicalPaths = physicalPaths,
+            scanSucceeded = scanSucceeded
         )
     }
 

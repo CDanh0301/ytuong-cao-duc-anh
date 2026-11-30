@@ -16,13 +16,3 @@ data class RestoreProgress(
     val first: Int get() = current
     val second: Int get() = total
 }
-
-data class AgingMonitorInfo(
-    val lastCheckedMillis: Long = 0L,
-    val clutterCount: Int = 0,
-    val clutterBytes: Long = 0L
-) {
-    val first: Long get() = lastCheckedMillis
-    val second: Int get() = clutterCount
-    val third: Long get() = clutterBytes
-}

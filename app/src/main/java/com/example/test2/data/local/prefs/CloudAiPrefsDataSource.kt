@@ -21,7 +21,6 @@ object CloudAiDefaults {
     const val HARDCODED_MODEL_NAME = "gemini-3.5-flash-lite"
     const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
     const val DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2"
-    val AVAILABLE_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash")
 }
 
 /**
@@ -35,14 +34,8 @@ class CloudAiPrefsDataSource(context: Context) {
 
     fun getConfig(): CloudAiConfig {
         val proxyBaseUrl = CloudAiDefaults.PROXY_BASE_URL
-        val hardcodedModel = CloudAiDefaults.HARDCODED_MODEL_NAME
         val apiKey = prefs.getString(KEY_API_KEY, "") ?: ""
-        val rawModel = if (hardcodedModel.isNotBlank()) {
-            hardcodedModel.trim()
-        } else {
-            prefs.getString(KEY_MODEL_NAME, CloudAiDefaults.DEFAULT_MODEL) ?: CloudAiDefaults.DEFAULT_MODEL
-        }
-        var modelName = rawModel.ifBlank { CloudAiDefaults.DEFAULT_MODEL }
+        var modelName = CloudAiDefaults.HARDCODED_MODEL_NAME.trim().ifBlank { CloudAiDefaults.DEFAULT_MODEL }
         if (modelName.contains("1.5") || modelName.contains("2.0") || modelName.contains("2.5")) {
             modelName = CloudAiDefaults.DEFAULT_MODEL
         }
@@ -61,10 +54,6 @@ class CloudAiPrefsDataSource(context: Context) {
         )
     }
 
-    fun getApiKey(): String = getConfig().apiKey
-
-    fun getProxyBaseUrl(): String = getConfig().proxyBaseUrl
-
     fun saveConfig(
         apiKey: String,
         modelName: String = CloudAiDefaults.DEFAULT_MODEL,
@@ -79,8 +68,6 @@ class CloudAiPrefsDataSource(context: Context) {
             apply()
         }
     }
-
-    fun isConfigured(): Boolean = getConfig().isCloudReady()
 
     companion object {
         private const val PREFS_NAME = "cloud_ai_settings"

@@ -233,15 +233,14 @@ class ScreenshotSyncOrchestrator(
         _isLocalScanning.value = true
         updateScanningState()
         val scanResult = scanDevicePhotosUseCase()
-        if (scanResult.photos.isNotEmpty() || scanResult.folders.isNotEmpty()) {
-            _isLocalScanning.value = false
-            updateScanningState()
+        _isLocalScanning.value = false
+        updateScanningState()
+        if (scanResult.scanSucceeded) {
             syncCompletedScreenshotsFromDb()
             ensureVectorsIndexed(forceReindex = false)
-            launchOnDeviceTriage(scope)
-        } else {
-            _isLocalScanning.value = false
-            updateScanningState()
+            if (repository.photos.value.isNotEmpty()) {
+                launchOnDeviceTriage(scope)
+            }
         }
     }
 

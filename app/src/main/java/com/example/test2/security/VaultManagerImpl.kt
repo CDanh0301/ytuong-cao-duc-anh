@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.example.test2.data.local.prefs.VaultPrefsDataSource
 import com.example.test2.storage.LocalCryptoManager
+import com.example.test2.storage.VaultThumbnailStore
 import com.example.test2.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,6 +51,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
 
     private val appContext = context.applicationContext
     private val prefsSource = VaultPrefsDataSource(appContext)
+    private val thumbnailStore by lazy { VaultThumbnailStore(appContext) }
 
     override fun isVaultEnabled(): Boolean = prefsSource.isVaultEnabled()
 
@@ -224,6 +226,13 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                     }
                 }
                 return@withContext null
+            }
+
+            // Pre-generate encrypted thumbnail so gallery scrolling never decrypts full-res file
+            try {
+                thumbnailStore.generateThumbnailFromEncryptedFile(targetFile)
+            } catch (e: Exception) {
+                AppLogger.w(TAG, "Thumbnail pre-generation skipped for ${targetFile.name}", e)
             }
 
             var originalEvicted = false
@@ -472,6 +481,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             } catch (e: Exception) {
                 AppLogger.w(TAG, "Failed deleting vaulted file $vaultedFilePath", e)
             }
+            thumbnailStore.deleteThumbnailFor(vaultedFilePath)
 
             RestoreResult(
                 newUri = insertedUri.toString(),

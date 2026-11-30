@@ -6,10 +6,5 @@ enum class QueueStatus {
     OCR_DONE,
     CLOUD_DONE,
     EMBEDDED,
-    COMPLETED;
-
-    companion object {
-        fun fromString(value: String?): QueueStatus? =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
-    }
+    COMPLETED
 }

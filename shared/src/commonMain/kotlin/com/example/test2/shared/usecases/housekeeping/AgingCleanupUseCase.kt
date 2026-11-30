@@ -4,6 +4,8 @@ import com.example.test2.shared.models.Photo
 import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.AgingMonitorPort
 import com.example.test2.shared.usecases.PhotoStorageCleanerPort
+import com.example.test2.shared.usecases.photo.DeletePhotoUseCase
+import com.example.test2.shared.usecases.photo.DeletePhotosOutcome
 
 /**
  * Use case for housekeeping aging screenshot detection, retention rule configuration, and clutter cleanup.
@@ -11,7 +13,8 @@ import com.example.test2.shared.usecases.PhotoStorageCleanerPort
 class AgingCleanupUseCase(
     private val repository: IPhotoRepository,
     private val storageCleaner: PhotoStorageCleanerPort,
-    private val agingMonitor: AgingMonitorPort
+    private val agingMonitor: AgingMonitorPort,
+    private val deletePhotoUseCase: DeletePhotoUseCase = DeletePhotoUseCase(repository, storageCleaner)
 ) {
     fun getAgingScreenshots(
         daysOld: Int = repository.agingSettings.value.effectiveDefaultRetentionDays(repository.accountTier.value.isPro),
@@ -20,15 +23,31 @@ class AgingCleanupUseCase(
         return repository.getAgingPhotos(daysOld, nowMillis)
     }
 
+    suspend fun requiresPlatformConsent(photosToClean: List<Photo>): Boolean {
+        return deletePhotoUseCase.requiresPlatformConsent(photosToClean)
+    }
+
+    suspend fun cleanAgingScreenshotsWithOutcome(
+        photosToClean: List<Photo>
+    ): Pair<DeletePhotosOutcome, Triple<Long, Int, Long>> {
+        val outcome = if (photosToClean.isNotEmpty()) {
+            deletePhotoUseCase.deletePhotos(photosToClean)
+        } else {
+            DeletePhotosOutcome.Completed(0)
+        }
+        return outcome to agingMonitor.getLastCheckedInfo()
+    }
+
+    suspend fun finalizeAgingCleanup(photosToClean: List<Photo>): Triple<Long, Int, Long> {
+        if (photosToClean.isNotEmpty()) {
+            deletePhotoUseCase.finalizeDeletion(photosToClean)
+        }
+        return agingMonitor.getLastCheckedInfo()
+    }
+
     suspend fun cleanAgingScreenshots(photosToClean: List<Photo>): Triple<Long, Int, Long> {
         if (photosToClean.isNotEmpty()) {
-            for (p in photosToClean) {
-                if (!p.filePath.startsWith("content://")) {
-                    storageCleaner.deletePhysicalFile(p.filePath)
-                }
-                storageCleaner.purgePhotoData(p.id)
-            }
-            repository.batchDeletePhotos(photosToClean.map { it.id })
+            deletePhotoUseCase.deletePhotos(photosToClean)
         }
         return agingMonitor.getLastCheckedInfo()
     }

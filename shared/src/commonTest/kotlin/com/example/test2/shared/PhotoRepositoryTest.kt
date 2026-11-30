@@ -2,8 +2,6 @@ package com.example.test2.shared
 
 import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
-import com.example.test2.shared.models.PhotoFilter
-import com.example.test2.shared.models.SortOption
 import com.example.test2.shared.repository.InMemoryPersistenceDriver
 import com.example.test2.shared.repository.PhotoRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,7 +22,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         val initialFolders = repo.folders.value
@@ -45,7 +43,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         // Test Quota
@@ -128,7 +126,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         val dayMs = 24L * 60L * 60L * 1000L
@@ -209,7 +207,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         // 1. Free tier: creating custom categories must fail
@@ -236,7 +234,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         // Nov 1, 2026: 1761955200000L
@@ -266,11 +264,27 @@ class PhotoRepositoryTest {
     }
 
     @Test
-    fun testDateRangeAndSemanticTagsFiltering() = runTest {
+    fun testEarlyAccessUnlimitedQuota() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
         val repo = PhotoRepository(driver, scope)
+        testScheduler.advanceUntilIdle()
+
+        val novStart = 1761955200000L
+        repeat(60) {
+            assertTrue(repo.incrementQuotaUsage(novStart))
+        }
+        assertTrue(repo.accountTier.value.isQuotaUnlimited)
+        assertTrue(repo.canUseAiScan(novStart), "Free user in unlimited early-access phase should not be blocked after 50 scans")
+    }
+
+    @Test
+    fun testDateRangeAndSemanticTagsFiltering() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val driver = InMemoryPersistenceDriver()
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         val now = 1762000000000L
@@ -363,7 +377,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         repo.toggleUserTier(isPro = true)
@@ -401,7 +415,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         repo.toggleUserTier(isPro = true)
@@ -437,7 +451,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         repo.toggleUserTier(isPro = true)
@@ -499,7 +513,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         // 1. Manually imported photo (AES-256 internal encrypted path)
@@ -561,7 +575,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         // 1. Add photo that is already cloud enriched
@@ -613,7 +627,7 @@ class PhotoRepositoryTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         val driver = InMemoryPersistenceDriver()
-        val repo = PhotoRepository(driver, scope)
+        val repo = PhotoRepository(driver, scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         val defaults = repo.categories.value.associateBy { it.id }

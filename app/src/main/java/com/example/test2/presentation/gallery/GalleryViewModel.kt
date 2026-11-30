@@ -11,18 +11,18 @@ import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.models.PhotoFilter
-import com.example.test2.shared.models.SortOption
 import com.example.test2.shared.models.UserAccountTier
 import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.MetadataSyncPort
 import com.example.test2.shared.usecases.photo.ActionCardsUseCase
+import com.example.test2.shared.usecases.photo.BatchEditPhotosUseCase
 import com.example.test2.shared.usecases.photo.DeletePhotoUseCase
+import com.example.test2.shared.usecases.photo.DeletePhotosOutcome
 import com.example.test2.shared.usecases.photo.ImportPhotosUseCase
 import com.example.test2.shared.usecases.photo.ScanSinglePhotoUseCase
 import com.example.test2.shared.usecases.photo.ToggleFavoriteUseCase
 import com.example.test2.shared.usecases.photo.UpdatePhotoDetailsUseCase
 import com.example.test2.shared.usecases.search.SearchPhotosUseCase
-import com.example.test2.shared.usecases.settings.CloudAiConfigUseCase
 import com.example.test2.shared.usecases.settings.ToggleUserTierUseCase
 import com.example.test2.ui.AppTab
 import com.example.test2.ui.GalleryDisplayMode
@@ -31,17 +31,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Pure MVVM ViewModel dedicated to Gallery display, search, action card filtering,
- * photo viewer/settings, and imports. Owns its UI state and observes repository & orchestrator flows.
+ * Pure MVVM ViewModel dedicated to Gallery display, search, multi-select batch editing,
+ * action card filtering, photo viewer/settings, and imports.
  */
 class GalleryViewModel(
     private val repository: IPhotoRepository,
@@ -49,6 +52,7 @@ class GalleryViewModel(
     private val vaultState: VaultStateStore,
     private val orchestrator: ScreenshotSyncOrchestrator,
     private val deletePhotoUseCase: DeletePhotoUseCase,
+    private val batchEditPhotosUseCase: BatchEditPhotosUseCase,
     private val toggleFavoriteUseCase: ToggleFavoriteUseCase,
     private val importPhotosUseCase: ImportPhotosUseCase,
     private val searchPhotosUseCase: SearchPhotosUseCase,
@@ -56,7 +60,6 @@ class GalleryViewModel(
     private val scanSinglePhotoUseCase: ScanSinglePhotoUseCase,
     private val actionCardsUseCase: ActionCardsUseCase,
     private val toggleUserTierUseCase: ToggleUserTierUseCase,
-    private val cloudAiConfigUseCase: CloudAiConfigUseCase,
     private val metadataSync: MetadataSyncPort
 ) : ViewModel() {
 
@@ -67,12 +70,31 @@ class GalleryViewModel(
     val currentFilter: StateFlow<PhotoFilter> = repository.currentFilter
     val accountTier: StateFlow<UserAccountTier> = repository.accountTier
 
+    private val _events = MutableSharedFlow<GalleryUiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<GalleryUiEvent> = _events.asSharedFlow()
+
     private val displayMode = MutableStateFlow(GalleryDisplayMode.BIG_PREVIEW)
     private val photoSettingsId = MutableStateFlow<String?>(null)
-    private val photoToDelete = MutableStateFlow<Photo?>(null)
+    private val photosToConfirmDelete = MutableStateFlow<List<Photo>>(emptyList())
+    private val rawSelectedPhotoIds = MutableStateFlow<Set<String>>(emptySet())
+    private val batchCategoryDialogMode = MutableStateFlow<BatchCategoryDialogMode?>(null)
     private val semanticMatchScores = MutableStateFlow<Map<String, Float>>(emptyMap())
     private val isLocalBusy = MutableStateFlow(false)
     private val errorMessage = MutableStateFlow<String?>(null)
+
+    private var pendingConsentDeletePhotos: List<Photo> = emptyList()
+
+    private val validSelectedPhotoIds = combine(
+        rawSelectedPhotoIds,
+        repository.photos
+    ) { selected, allPhotos ->
+        if (selected.isEmpty()) {
+            emptySet()
+        } else {
+            val validIds = allPhotos.map { it.id }.toSet()
+            selected.intersect(validIds)
+        }
+    }
 
     private val resolvedPhotoSettings = combine(
         photoSettingsId,
@@ -113,20 +135,29 @@ class GalleryViewModel(
         )
     }
 
+    private data class ModalBundle(
+        val viewerId: String?,
+        val settings: Photo?,
+        val confirmDelete: List<Photo>,
+        val cardCounts: Map<ActionCardType, Int>,
+        val error: String?
+    )
+
     private val modalStateFlow = combine(
         navigationState.viewingPhotoId,
         resolvedPhotoSettings,
-        photoToDelete,
+        photosToConfirmDelete,
         orchestrator.actionCardPhotoCounts,
         errorMessage
-    ) { viewerId, settings, toDelete, cardCounts, err ->
-        GalleryUiState(
-            viewerPhotoId = viewerId,
-            photoSettings = settings,
-            photoToDelete = toDelete,
-            actionCardPhotoCounts = cardCounts,
-            error = err
-        )
+    ) { viewerId, settings, confirmDelete, cardCounts, err ->
+        ModalBundle(viewerId, settings, confirmDelete, cardCounts, err)
+    }
+
+    private val selectionBundleFlow = combine(
+        validSelectedPhotoIds,
+        batchCategoryDialogMode
+    ) { selectedIds, categoryMode ->
+        Pair(selectedIds, categoryMode)
     }
 
     private val syncStatusFlow = combine(
@@ -141,17 +172,20 @@ class GalleryViewModel(
         repoMetadataFlow,
         filterDisplayFlow,
         modalStateFlow,
+        selectionBundleFlow,
         syncStatusFlow
-    ) { meta, base, modals, status ->
+    ) { meta, base, modals, selection, status ->
         base.copy(
             allPhotosCount = meta.allPhotosCount,
             folders = meta.folders,
             categories = meta.categories,
             accountTier = meta.accountTier,
-            viewerPhotoId = modals.viewerPhotoId,
-            photoSettings = modals.photoSettings,
-            photoToDelete = modals.photoToDelete,
-            actionCardPhotoCounts = modals.actionCardPhotoCounts,
+            viewerPhotoId = modals.viewerId,
+            photoSettings = modals.settings,
+            photosToConfirmDelete = modals.confirmDelete,
+            selectedPhotoIds = selection.first,
+            batchCategoryDialogMode = selection.second,
+            actionCardPhotoCounts = modals.cardCounts,
             isLoading = status.first,
             pendingAiCount = status.second,
             error = modals.error
@@ -165,6 +199,26 @@ class GalleryViewModel(
             vaultState.restoredPhotoIdEvents.collect { (oldId, newId) ->
                 if (photoSettingsId.value == oldId) {
                     photoSettingsId.value = newId
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.photos.collect { allPhotos ->
+                val validIds = allPhotos.map { it.id }.toSet()
+                val viewerId = navigationState.viewingPhotoId.value
+                if (viewerId != null && viewerId !in validIds) {
+                    navigationState.viewingPhotoId.value = null
+                }
+                val settingsId = photoSettingsId.value
+                if (settingsId != null && settingsId !in validIds) {
+                    photoSettingsId.value = null
+                }
+                val currentSelection = rawSelectedPhotoIds.value
+                if (currentSelection.isNotEmpty()) {
+                    val pruned = currentSelection.intersect(validIds)
+                    if (pruned.size != currentSelection.size) {
+                        rawSelectedPhotoIds.value = pruned
+                    }
                 }
             }
         }
@@ -195,9 +249,192 @@ class GalleryViewModel(
         photoSettingsId.value = null
     }
 
-    fun setPhotoToDelete(photo: Photo?) {
-        photoToDelete.value = photo
+    // --- Multi-Select & Batch Actions ---
+
+    fun enterSelectionMode(photoId: String) {
+        rawSelectedPhotoIds.value = rawSelectedPhotoIds.value + photoId
     }
+
+    fun togglePhotoSelection(photoId: String) {
+        val current = rawSelectedPhotoIds.value
+        rawSelectedPhotoIds.value = if (photoId in current) current - photoId else current + photoId
+    }
+
+    fun selectAllVisible() {
+        val visibleIds = repository.filteredPhotos.value.map { it.id }.toSet()
+        rawSelectedPhotoIds.value = visibleIds
+    }
+
+    fun clearSelection() {
+        rawSelectedPhotoIds.value = emptySet()
+        batchCategoryDialogMode.value = null
+    }
+
+    fun getSelectedPhotos(): List<Photo> {
+        val selected = rawSelectedPhotoIds.value
+        if (selected.isEmpty()) return emptyList()
+        return repository.photos.value.filter { it.id in selected }
+    }
+
+    fun batchSetFavorite(isFavorite: Boolean) {
+        val selected = rawSelectedPhotoIds.value
+        if (selected.isEmpty()) return
+        val updated = batchEditPhotosUseCase.setFavorite(selected, isFavorite)
+        if (updated > 0) {
+            metadataSync.markMetadataDirty()
+        }
+        val msg = if (isFavorite) "Đã thêm $updated ảnh vào Yêu thích" else "Đã bỏ Yêu thích $updated ảnh"
+        _events.tryEmit(GalleryUiEvent.ShowMessage(msg))
+    }
+
+    fun openBatchAssignCategoryDialog() {
+        if (rawSelectedPhotoIds.value.isNotEmpty()) {
+            batchCategoryDialogMode.value = BatchCategoryDialogMode.ASSIGN
+        }
+    }
+
+    fun openBatchRemoveCategoryDialog() {
+        if (rawSelectedPhotoIds.value.isNotEmpty()) {
+            batchCategoryDialogMode.value = BatchCategoryDialogMode.REMOVE
+        }
+    }
+
+    fun dismissBatchCategoryDialog() {
+        batchCategoryDialogMode.value = null
+    }
+
+    fun batchAssignCategory(categoryId: String) {
+        val selected = rawSelectedPhotoIds.value
+        batchCategoryDialogMode.value = null
+        if (selected.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = batchEditPhotosUseCase.assignCategory(selected, categoryId)
+            metadataSync.markMetadataDirty()
+            val catName = repository.categories.value.firstOrNull { it.id == categoryId }?.name ?: "danh mục"
+            val msg = if (updated > 0) "Đã gán '$catName' cho $updated ảnh" else "Các ảnh đã chọn đều đã có '$catName'"
+            _events.tryEmit(GalleryUiEvent.ShowMessage(msg))
+        }
+    }
+
+    fun batchRemoveCategory(categoryId: String) {
+        val selected = rawSelectedPhotoIds.value
+        batchCategoryDialogMode.value = null
+        if (selected.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = batchEditPhotosUseCase.removeCategory(selected, categoryId)
+            metadataSync.markMetadataDirty()
+            val catName = repository.categories.value.firstOrNull { it.id == categoryId }?.name ?: "danh mục"
+            val msg = if (updated > 0) "Đã bỏ '$catName' khỏi $updated ảnh" else "Không có ảnh nào trong lựa chọn thuộc '$catName'"
+            _events.tryEmit(GalleryUiEvent.ShowMessage(msg))
+        }
+    }
+
+    // --- Real Device + Repository Deletion Flow ---
+
+    fun requestDeletePhoto(photo: Photo) {
+        requestDeletePhotos(listOf(photo))
+    }
+
+    fun requestBatchDeleteSelected() {
+        val selected = getSelectedPhotos()
+        if (selected.isNotEmpty()) {
+            requestDeletePhotos(selected)
+        }
+    }
+
+    private fun requestDeletePhotos(targets: List<Photo>) {
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                if (deletePhotoUseCase.requiresPlatformConsent(targets)) {
+                    // Only show the OS confirmation dialog (avoid double confirmation prompt)
+                    executeDeletePhotos(targets)
+                } else {
+                    photosToConfirmDelete.value = targets
+                }
+            } catch (e: Exception) {
+                AppLogger.e("GalleryViewModel", "Failed preparing photo delete", e)
+                errorMessage.value = "Không thể xóa ảnh"
+            }
+        }
+    }
+
+    fun dismissConfirmDelete() {
+        photosToConfirmDelete.value = emptyList()
+    }
+
+    fun confirmPendingDelete() {
+        val targets = photosToConfirmDelete.value
+        photosToConfirmDelete.value = emptyList()
+        if (targets.isNotEmpty()) {
+            viewModelScope.launch {
+                executeDeletePhotos(targets)
+            }
+        }
+    }
+
+    private suspend fun executeDeletePhotos(targets: List<Photo>) {
+        try {
+            when (val outcome = deletePhotoUseCase.deletePhotos(targets)) {
+                is DeletePhotosOutcome.Completed -> {
+                    onDeletionCompleted(targets, outcome.deletedCount, outcome.failedCount)
+                }
+                is DeletePhotosOutcome.RequiresPlatformConsent -> {
+                    pendingConsentDeletePhotos = outcome.pendingPhotos
+                    val consentUris = outcome.consentUris
+                    // Refresh UI if any missing/already-deleted URIs were finalized immediately
+                    if (outcome.pendingPhotos.size < targets.size) {
+                        metadataSync.markMetadataDirty()
+                        orchestrator.refreshActionCardCounts()
+                    }
+                    _events.tryEmit(GalleryUiEvent.RequestMediaStoreDelete(consentUris))
+                }
+            }
+        } catch (e: Exception) {
+            AppLogger.e("GalleryViewModel", "Failed deleting photos", e)
+            errorMessage.value = "Không thể xóa ảnh"
+        }
+    }
+
+    fun onMediaStoreDeleteResult(granted: Boolean) {
+        val pending = pendingConsentDeletePhotos
+        pendingConsentDeletePhotos = emptyList()
+        if (!granted || pending.isEmpty()) {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val deletedCount = deletePhotoUseCase.finalizeDeletion(pending)
+                onDeletionCompleted(pending, deletedCount, pending.size - deletedCount)
+            } catch (e: Exception) {
+                AppLogger.e("GalleryViewModel", "Failed finalizing MediaStore deletion", e)
+                errorMessage.value = "Không thể hoàn tất xóa ảnh"
+            }
+        }
+    }
+
+    private suspend fun onDeletionCompleted(targets: List<Photo>, deletedCount: Int, failedCount: Int) {
+        val targetIds = targets.map { it.id }.toSet()
+        if (deletedCount > 0) {
+            metadataSync.markMetadataDirty()
+            orchestrator.refreshActionCardCounts()
+            if (navigationState.viewingPhotoId.value in targetIds) {
+                navigationState.viewingPhotoId.value = null
+            }
+            if (photoSettingsId.value in targetIds) {
+                photoSettingsId.value = null
+            }
+            val currentSelection = rawSelectedPhotoIds.value
+            if (currentSelection.isNotEmpty()) {
+                rawSelectedPhotoIds.value = currentSelection - targetIds
+            }
+        }
+        if (failedCount > 0) {
+            errorMessage.value = "Không thể xóa $failedCount ảnh"
+        }
+    }
+
+    // --- Single Photo & Metadata Operations ---
 
     fun scanSinglePhoto(photoId: String) {
         viewModelScope.launch {
@@ -273,32 +510,6 @@ class GalleryViewModel(
         }
     }
 
-    fun deletePhotoConfirmed(photo: Photo) {
-        viewModelScope.launch {
-            try {
-                deletePhotoUseCase(photo)
-                metadataSync.markMetadataDirty()
-                orchestrator.refreshActionCardCounts()
-                if (navigationState.viewingPhotoId.value == photo.id) {
-                    navigationState.viewingPhotoId.value = null
-                }
-                if (photoSettingsId.value == photo.id) {
-                    photoSettingsId.value = null
-                }
-                photoToDelete.value = null
-            } catch (e: Exception) {
-                AppLogger.e("GalleryViewModel", "Failed deleting photo ${photo.id}", e)
-                errorMessage.value = "Không thể xóa ảnh"
-                photoToDelete.value = null
-            }
-        }
-    }
-
-    fun filterByFolder(folderId: String?) {
-        repository.setFolderFilter(folderId)
-        navigationState.activeTab.value = AppTab.PHOTOS
-    }
-
     fun filterByCategory(categoryId: String?) {
         repository.setCategoryFilter(categoryId)
         navigationState.activeTab.value = AppTab.PHOTOS
@@ -348,13 +559,7 @@ class GalleryViewModel(
         }
     }
 
-    fun setSortOption(sortOption: SortOption) = repository.setSortOption(sortOption)
-
     fun clearFilters() {
         repository.clearFilters()
-    }
-
-    fun saveCloudAiConfig(apiKey: String, modelName: String, customEndpoint: String, enabled: Boolean) {
-        cloudAiConfigUseCase.saveConfig(apiKey, modelName, customEndpoint, enabled)
     }
 }

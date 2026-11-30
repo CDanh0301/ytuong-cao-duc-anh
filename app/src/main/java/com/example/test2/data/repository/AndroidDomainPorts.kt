@@ -29,14 +29,13 @@ import com.example.test2.shared.models.Photo
 import com.example.test2.shared.usecases.ActionCardPort
 import com.example.test2.shared.usecases.AgingMonitorPort
 import com.example.test2.shared.usecases.BackgroundSyncPort
-import com.example.test2.shared.usecases.CloudAiConfigData
-import com.example.test2.shared.usecases.CloudAiConfigPort
 import com.example.test2.shared.usecases.DeviceScanOutput
 import com.example.test2.shared.usecases.DeviceSecurityPort
 import com.example.test2.shared.usecases.FtsIndexPort
 import com.example.test2.shared.usecases.ImportedFileResult
 import com.example.test2.shared.usecases.MediaObserverPort
 import com.example.test2.shared.usecases.MediaScannerPort
+import com.example.test2.shared.usecases.MediaStoreDeleteResult
 import com.example.test2.shared.usecases.MetadataSyncPort
 import com.example.test2.shared.usecases.PhotoImportPort
 import com.example.test2.shared.usecases.PhotoProcessingPort
@@ -66,7 +65,8 @@ class AndroidMediaScannerAdapter(
         return DeviceScanOutput(
             photos = result.photos,
             folders = result.folders,
-            physicalPaths = result.physicalPaths
+            physicalPaths = result.physicalPaths,
+            scanSucceeded = result.scanSucceeded
         )
     }
 }
@@ -196,10 +196,17 @@ class AndroidQueueSyncAdapter(
 
 class AndroidPhotoStorageCleanerAdapter(
     private val storage: AndroidPhotoStorage,
-    private val queueDao: ScreenshotQueueDao
+    private val queueDao: ScreenshotQueueDao,
+    private val vaultManager: IVaultManager
 ) : PhotoStorageCleanerPort {
     override suspend fun deletePhysicalFile(filePath: String): Boolean = storage.deletePhysicalFile(filePath)
     override fun purgePhotoData(photoId: String) = queueDao.purgePhotoData(photoId)
+    override suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean =
+        storage.requiresPlatformDeleteConsent(uriStrings)
+    override suspend fun deleteMediaStoreItems(uriStrings: List<String>): MediaStoreDeleteResult =
+        storage.deleteMediaStoreItems(uriStrings)
+    override fun beginInternalMediaChange() = vaultManager.beginInternalEviction()
+    override fun endInternalMediaChange() = vaultManager.endInternalEviction()
 }
 
 class AndroidSemanticSearchAdapter(
@@ -378,25 +385,6 @@ class AndroidDeviceSecurityAdapter(
 ) : DeviceSecurityPort {
     private val appContext = context.applicationContext
     override fun isDeviceSecure(): Boolean = DeviceAuthManager.isDeviceSecure(appContext)
-}
-
-class AndroidCloudAiConfigAdapter(
-    private val prefsDataSource: CloudAiPrefsDataSource
-) : CloudAiConfigPort {
-    override fun getConfig(): CloudAiConfigData {
-        val cfg = prefsDataSource.getConfig()
-        return CloudAiConfigData(
-            apiKey = cfg.apiKey,
-            modelName = cfg.modelName,
-            customEndpoint = cfg.customEndpoint,
-            isEnabled = cfg.isEnabled,
-            proxyBaseUrl = cfg.proxyBaseUrl
-        )
-    }
-
-    override fun saveConfig(apiKey: String, modelName: String, customEndpoint: String, enabled: Boolean) {
-        prefsDataSource.saveConfig(apiKey, modelName, customEndpoint, enabled)
-    }
 }
 
 class AndroidBackgroundSyncAdapter(

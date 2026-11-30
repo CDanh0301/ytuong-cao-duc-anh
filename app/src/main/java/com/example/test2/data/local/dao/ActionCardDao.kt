@@ -9,8 +9,6 @@ import com.example.test2.shared.models.ActionCardType
 interface ActionCardDao {
     fun replaceActionCardsForPhoto(photoId: String, cards: List<ActionCard>)
 
-    fun saveActionCards(cards: List<ActionCard>)
-
     fun getActionCardsForPhoto(photoId: String): List<ActionCard>
 
     fun getPhotoIdsByActionCardType(type: ActionCardType): Set<String>

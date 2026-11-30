@@ -5,6 +5,10 @@ import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.models.UserAccountTier
 
+sealed interface HousekeepingUiEvent {
+    data class RequestMediaStoreDelete(val uriStrings: List<String>) : HousekeepingUiEvent
+}
+
 data class HousekeepingUiState(
     val photos: List<Photo> = emptyList(),
     val categories: List<Category> = emptyList(),
@@ -12,6 +16,7 @@ data class HousekeepingUiState(
     val agingSettings: AgingSettings = AgingSettings(),
     val agingPhotos: List<Photo> = emptyList(),
     val agingMonitorInfo: Triple<Long, Int, Long> = Triple(0L, 0, 0L),
+    val pendingConfirmCleanPhotos: List<Photo> = emptyList(),
     val isEventsExpanded: Boolean = false,
     val isClutterExpanded: Boolean = false,
     val isCleaning: Boolean = false,

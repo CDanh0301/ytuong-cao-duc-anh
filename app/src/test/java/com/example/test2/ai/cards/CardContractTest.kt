@@ -4,7 +4,6 @@ import com.example.test2.ai.LocalActionCardExtractor
 import com.example.test2.shared.models.ActionCardType
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 

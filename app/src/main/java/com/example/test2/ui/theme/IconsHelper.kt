@@ -15,19 +15,6 @@ import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 
 object IconsHelper {
-    val FOLDER_ICONS = listOf(
-        "folder" to "Folder",
-        "camera" to "Camera",
-        "heart" to "Heart",
-        "plane" to "Travel",
-        "briefcase" to "Work",
-        "leaf" to "Nature",
-        "user" to "People",
-        "utensils" to "Dining",
-        "building" to "Places",
-        "paw" to "Pets"
-    )
-
     val CATEGORY_ICONS = listOf(
         "tag" to "Tag",
         "leaf" to "Nature",

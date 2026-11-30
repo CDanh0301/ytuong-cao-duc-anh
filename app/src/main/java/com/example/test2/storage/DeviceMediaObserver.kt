@@ -3,12 +3,14 @@ package com.example.test2.storage
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import com.example.test2.security.IVaultManager
 import com.example.test2.util.AppLogger
 
 /**
- * Encapsulates Android MediaStore [ContentObserver] registration and debouncing
+ * Encapsulates Android MediaStore [ContentObserver] registration and trailing debouncing
  * so ViewModels do not directly couple to Android system content observer APIs.
  */
 class DeviceMediaObserver(
@@ -17,24 +19,24 @@ class DeviceMediaObserver(
     private val onMediaChanged: () -> Unit
 ) {
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingScanRunnable = Runnable {
+        if (!vaultManager.isInternalEvicting()) {
+            onMediaChanged()
+        }
+    }
     private var contentObserver: ContentObserver? = null
 
     fun register() {
         if (contentObserver != null) return
-        contentObserver = object : ContentObserver(null) {
-            private var lastTriggerTime = 0L
-
+        contentObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
                 if (vaultManager.isInternalEvicting()) {
                     return
                 }
-                val now = System.currentTimeMillis()
-                if (now - lastTriggerTime < 1500L) {
-                    return
-                }
-                lastTriggerTime = now
-                onMediaChanged()
+                mainHandler.removeCallbacks(pendingScanRunnable)
+                mainHandler.postDelayed(pendingScanRunnable, 600L)
             }
         }
         try {
@@ -49,6 +51,7 @@ class DeviceMediaObserver(
     }
 
     fun unregister() {
+        mainHandler.removeCallbacks(pendingScanRunnable)
         contentObserver?.let {
             try {
                 appContext.contentResolver.unregisterContentObserver(it)

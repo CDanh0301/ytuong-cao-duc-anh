@@ -9,11 +9,15 @@ import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.MetadataSyncPort
 import com.example.test2.shared.usecases.housekeeping.AgingCleanupUseCase
 import com.example.test2.shared.usecases.housekeeping.MarkReminderCreatedUseCase
+import com.example.test2.shared.usecases.photo.DeletePhotosOutcome
 import com.example.test2.util.AppLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -32,12 +36,18 @@ class HousekeepingViewModel(
 
     val agingSettings: StateFlow<AgingSettings> = repository.agingSettings
 
+    private val _events = MutableSharedFlow<HousekeepingUiEvent>(extraBufferCapacity = 4)
+    val events: SharedFlow<HousekeepingUiEvent> = _events.asSharedFlow()
+
     private val clockRefreshMillis = MutableStateFlow(System.currentTimeMillis())
     private val agingMonitorInfo = MutableStateFlow(agingCleanupUseCase.getLastCheckedInfo())
+    private val pendingConfirmCleanPhotos = MutableStateFlow<List<Photo>>(emptyList())
     private val isEventsExpanded = MutableStateFlow(false)
     private val isClutterExpanded = MutableStateFlow(false)
     private val isCleaning = MutableStateFlow(false)
     private val errorMessage = MutableStateFlow<String?>(null)
+
+    private var pendingConsentCleanPhotos: List<Photo> = emptyList()
 
     private val repoFlow = combine(
         repository.photos,
@@ -58,9 +68,10 @@ class HousekeepingViewModel(
 
     private val sectionExpansionFlow = combine(
         isEventsExpanded,
-        isClutterExpanded
-    ) { eventsExpanded, clutterExpanded ->
-        eventsExpanded to clutterExpanded
+        isClutterExpanded,
+        pendingConfirmCleanPhotos
+    ) { eventsExpanded, clutterExpanded, confirmClean ->
+        Triple(eventsExpanded, clutterExpanded, confirmClean)
     }
 
     val uiState: StateFlow<HousekeepingUiState> = combine(
@@ -74,6 +85,7 @@ class HousekeepingViewModel(
             agingMonitorInfo = info,
             isEventsExpanded = expansion.first,
             isClutterExpanded = expansion.second,
+            pendingConfirmCleanPhotos = expansion.third,
             isCleaning = cleaning,
             error = error
         )
@@ -119,18 +131,85 @@ class HousekeepingViewModel(
         }
     }
 
+    fun requestCleanClutter(photosToClean: List<Photo>) {
+        if (photosToClean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                if (agingCleanupUseCase.requiresPlatformConsent(photosToClean)) {
+                    cleanAgingScreenshots(photosToClean)
+                } else {
+                    pendingConfirmCleanPhotos.value = photosToClean
+                }
+            } catch (e: Exception) {
+                AppLogger.e("HousekeepingViewModel", "Failed preparing aging cleanup", e)
+                errorMessage.value = "Không thể dọn dẹp ảnh cũ"
+            }
+        }
+    }
+
+    fun dismissConfirmCleanClutter() {
+        pendingConfirmCleanPhotos.value = emptyList()
+    }
+
+    fun confirmCleanClutter() {
+        val photosToClean = pendingConfirmCleanPhotos.value
+        pendingConfirmCleanPhotos.value = emptyList()
+        if (photosToClean.isNotEmpty()) {
+            cleanAgingScreenshots(photosToClean)
+        }
+    }
+
     fun cleanAgingScreenshots(photosToClean: List<Photo>) {
         if (photosToClean.isEmpty()) return
         viewModelScope.launch {
             isCleaning.value = true
             try {
-                val info = agingCleanupUseCase.cleanAgingScreenshots(photosToClean)
+                val (outcome, info) = agingCleanupUseCase.cleanAgingScreenshotsWithOutcome(photosToClean)
+                when (outcome) {
+                    is DeletePhotosOutcome.Completed -> {
+                        if (outcome.deletedCount > 0) {
+                            metadataSync.markMetadataDirty()
+                            orchestrator.refreshActionCardCounts()
+                            agingMonitorInfo.value = info
+                            clockRefreshMillis.value = System.currentTimeMillis()
+                        }
+                        if (outcome.failedCount > 0) {
+                            errorMessage.value = "Không thể dọn dẹp ${outcome.failedCount} ảnh"
+                        }
+                    }
+                    is DeletePhotosOutcome.RequiresPlatformConsent -> {
+                        pendingConsentCleanPhotos = outcome.pendingPhotos
+                        if (outcome.pendingPhotos.size < photosToClean.size) {
+                            metadataSync.markMetadataDirty()
+                            orchestrator.refreshActionCardCounts()
+                            clockRefreshMillis.value = System.currentTimeMillis()
+                        }
+                        _events.tryEmit(HousekeepingUiEvent.RequestMediaStoreDelete(outcome.consentUris))
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.e("HousekeepingViewModel", "Failed cleaning aging screenshots", e)
+                errorMessage.value = "Không thể dọn dẹp ảnh cũ"
+            } finally {
+                isCleaning.value = false
+            }
+        }
+    }
+
+    fun onMediaStoreDeleteResult(granted: Boolean) {
+        val pending = pendingConsentCleanPhotos
+        pendingConsentCleanPhotos = emptyList()
+        if (!granted || pending.isEmpty()) return
+        viewModelScope.launch {
+            isCleaning.value = true
+            try {
+                val info = agingCleanupUseCase.finalizeAgingCleanup(pending)
                 metadataSync.markMetadataDirty()
                 orchestrator.refreshActionCardCounts()
                 agingMonitorInfo.value = info
                 clockRefreshMillis.value = System.currentTimeMillis()
             } catch (e: Exception) {
-                AppLogger.e("HousekeepingViewModel", "Failed cleaning aging screenshots", e)
+                AppLogger.e("HousekeepingViewModel", "Failed finalizing aging cleanup", e)
                 errorMessage.value = "Không thể dọn dẹp ảnh cũ"
             } finally {
                 isCleaning.value = false

@@ -1,7 +1,6 @@
 package com.example.test2.ai.cards
 
 import java.text.Normalizer
-import java.util.Locale
 
 enum class PhoneKind { MOBILE, LANDLINE, HOTLINE }
 

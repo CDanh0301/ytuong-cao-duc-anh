@@ -10,8 +10,11 @@ import com.example.test2.notifications.ScreenshotNotificationHelper
 import com.example.test2.services.AgingJobScheduler
 import com.example.test2.services.ScreenshotDetectionManager
 import com.example.test2.services.ScreenshotJobScheduler
-import com.example.test2.services.ScreenshotWatcherService
+import com.example.test2.services.ScreenshotQueueWorker
 import com.example.test2.storage.EncryptedPhotoFetcher
+import com.example.test2.storage.VaultImageRequest
+import com.example.test2.storage.VaultImageRequestKeyer
+import com.example.test2.storage.VaultThumbnailStore
 import com.example.test2.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,14 +48,22 @@ class PhotoApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val thumbnailStore = VaultThumbnailStore(this)
         return ImageLoader.Builder(this)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(this)
+                    .maxSizePercent(0.28)
+                    .build()
+            }
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(4))
             .components {
                 add(coil.intercept.Interceptor { chain ->
                     val request = chain.request
                     val isEncrypted = when (val data = request.data) {
-                        is java.io.File -> data.name.endsWith(".enc")
-                        is String -> data.endsWith(".enc")
-                        is android.net.Uri -> data.path?.endsWith(".enc") == true
+                        is VaultImageRequest -> data.file.name.endsWith(".enc") || data.file.name.endsWith(".thumb")
+                        is java.io.File -> data.name.endsWith(".enc") || data.name.endsWith(".thumb")
+                        is String -> data.endsWith(".enc") || data.endsWith(".thumb")
+                        is android.net.Uri -> data.path?.let { it.endsWith(".enc") || it.endsWith(".thumb") } == true
                         else -> false
                     }
                     val newRequest = if (isEncrypted) {
@@ -65,6 +76,8 @@ class PhotoApp : Application(), ImageLoaderFactory {
                     }
                     chain.proceed(newRequest)
                 })
+                add(VaultImageRequestKeyer())
+                add(EncryptedPhotoFetcher.VaultRequestFactory(thumbnailStore))
                 add(EncryptedPhotoFetcher.StringFactory())
                 add(EncryptedPhotoFetcher.UriFactory())
                 add(EncryptedPhotoFetcher.FileFactory())
@@ -86,8 +99,8 @@ class PhotoApp : Application(), ImageLoaderFactory {
         ScreenshotJobScheduler.schedule(this)
         AgingJobScheduler.schedule(this)
 
-        // 2. Start Foreground Monitoring Service (maintains continuous 0ms response in background)
-        ScreenshotWatcherService.start(this)
+        // 2. Ensure pending screenshot queue worker is armed
+        ScreenshotQueueWorker.enqueue(this)
 
         // 3. Check for any recent screenshots captured while app was closed
         checkLatestScreenshot()

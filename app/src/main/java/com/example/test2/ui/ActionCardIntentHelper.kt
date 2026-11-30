@@ -58,20 +58,6 @@ object ActionCardIntentHelper {
         }
     }
 
-    fun openZalo(context: Context, phoneNumber: String) {
-        try {
-            var cleanPhone = phoneNumber.replace(" ", "").replace("-", "").replace(".", "")
-            if (cleanPhone.startsWith("+84")) {
-                cleanPhone = "0" + cleanPhone.substring(3)
-            }
-            val zaloUri = Uri.parse("https://zalo.me/$cleanPhone")
-            val intent = Intent(Intent.ACTION_VIEW, zaloUri)
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "Không thể mở Zalo: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     fun insertContact(context: Context, name: String?, phone: String?, email: String?, company: String?) {
         try {
             val intent = Intent(Intent.ACTION_INSERT_OR_EDIT).apply {

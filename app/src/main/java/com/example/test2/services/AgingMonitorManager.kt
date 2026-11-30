@@ -62,8 +62,12 @@ object AgingMonitorManager {
 
         if (AppViewModelFactory.hasStoragePermission(appContext)) {
             val scanResult = DeviceMediaScanner(appContext).scanDeviceImages()
-            if (scanResult.photos.isNotEmpty() || scanResult.folders.isNotEmpty()) {
-                repo.syncDevicePhotos(scanResult.photos, scanResult.folders)
+            if (scanResult.scanSucceeded) {
+                val removed = repo.syncDevicePhotos(scanResult.photos, scanResult.folders)
+                if (removed.isNotEmpty()) {
+                    val queueDao = AppModule.provideScreenshotQueueDao(AppModule.provideAppDatabaseHelper(appContext))
+                    removed.forEach { queueDao.purgePhotoData(it.id) }
+                }
             }
         }
 

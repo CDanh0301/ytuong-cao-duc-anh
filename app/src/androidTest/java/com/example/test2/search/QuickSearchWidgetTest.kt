@@ -13,7 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.test2.MainActivity
 import com.example.test2.database.AppDatabaseHelper
 import com.example.test2.notifications.ScreenshotNotificationHelper
-import com.example.test2.security.PrivacyVaultManager
+import com.example.test2.security.VaultManagerImpl
 import com.example.test2.shared.models.ActionCard
 import com.example.test2.shared.models.ActionCardType
 import com.example.test2.ui.AppTab
@@ -42,14 +42,15 @@ class QuickSearchWidgetTest {
     @Before
     fun resetState() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        PrivacyVaultManager.setPromptedConsent(context, true)
-        PrivacyVaultManager.setVaultEnabled(context, false)
+        val vaultManager = VaultManagerImpl(context)
+        vaultManager.setPromptedConsent(true)
+        vaultManager.setVaultEnabled(false)
     }
 
     @After
     fun cleanupState() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        PrivacyVaultManager.setVaultEnabled(context, false)
+        VaultManagerImpl(context).setVaultEnabled(false)
         AppDatabaseHelper.getInstance(context).purgePhotoData("widget_test_photo")
     }
 
@@ -73,7 +74,7 @@ class QuickSearchWidgetTest {
     @Test
     fun quickSearchActivity_withVaultEnabled_enforcesAppLockScreen() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        PrivacyVaultManager.setVaultEnabled(context, true)
+        VaultManagerImpl(context).setVaultEnabled(true)
 
         val intent = Intent(context, QuickSearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -111,7 +112,7 @@ class QuickSearchWidgetTest {
     @Test
     fun widgetState_keepsActionCardCountsVisibleWhenVaultEnabled() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        PrivacyVaultManager.setVaultEnabled(context, true)
+        VaultManagerImpl(context).setVaultEnabled(true)
         val db = AppDatabaseHelper.getInstance(context)
         db.replaceActionCardsForPhoto(
             "widget_test_photo",

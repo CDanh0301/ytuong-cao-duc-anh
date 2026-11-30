@@ -9,12 +9,11 @@ import com.example.test2.shared.repository.InMemoryPersistenceDriver
 import com.example.test2.shared.repository.PhotoRepository
 import com.example.test2.shared.usecases.ActionCardPort
 import com.example.test2.shared.usecases.AgingMonitorPort
-import com.example.test2.shared.usecases.CloudAiConfigData
-import com.example.test2.shared.usecases.CloudAiConfigPort
 import com.example.test2.shared.usecases.DeviceScanOutput
 import com.example.test2.shared.usecases.FtsIndexPort
 import com.example.test2.shared.usecases.ImportedFileResult
 import com.example.test2.shared.usecases.MediaScannerPort
+import com.example.test2.shared.usecases.MediaStoreDeleteResult
 import com.example.test2.shared.usecases.PhotoImportPort
 import com.example.test2.shared.usecases.PhotoProcessingPort
 import com.example.test2.shared.usecases.PhotoStorageCleanerPort
@@ -33,7 +32,9 @@ import com.example.test2.shared.usecases.category.RetroactiveCategoryUseCase
 import com.example.test2.shared.usecases.housekeeping.AgingCleanupUseCase
 import com.example.test2.shared.usecases.housekeeping.MarkReminderCreatedUseCase
 import com.example.test2.shared.usecases.photo.ActionCardsUseCase
+import com.example.test2.shared.usecases.photo.BatchEditPhotosUseCase
 import com.example.test2.shared.usecases.photo.DeletePhotoUseCase
+import com.example.test2.shared.usecases.photo.DeletePhotosOutcome
 import com.example.test2.shared.usecases.photo.ImportPhotosUseCase
 import com.example.test2.shared.usecases.photo.ScanDevicePhotosUseCase
 import com.example.test2.shared.usecases.photo.ScanSinglePhotoUseCase
@@ -41,7 +42,6 @@ import com.example.test2.shared.usecases.photo.ToggleFavoriteUseCase
 import com.example.test2.shared.usecases.photo.UpdatePhotoDetailsUseCase
 import com.example.test2.shared.usecases.photo.VaultPhotoUseCase
 import com.example.test2.shared.usecases.search.SearchPhotosUseCase
-import com.example.test2.shared.usecases.settings.CloudAiConfigUseCase
 import com.example.test2.shared.usecases.settings.ToggleUserTierUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -444,7 +444,7 @@ class UseCasesTest {
     @Test
     fun testImportPhotosUseCaseUsesCloudWhenQuotaAvailableAndFallsBackWhenExhausted() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = PhotoRepository(InMemoryPersistenceDriver(), scope)
+        val repo = PhotoRepository(InMemoryPersistenceDriver(), scope, isEarlyAccessUnlimited = false)
         testScheduler.advanceUntilIdle()
 
         var cloudCalls = 0
@@ -562,17 +562,6 @@ class UseCasesTest {
         assertEquals(listOf(false), widgetUpdates)
         assertEquals("hóa đơn", returnedQuery)
 
-        var storedConfig = CloudAiConfigData("", "gemini-3.5-flash-lite", "", false)
-        val configUseCase = CloudAiConfigUseCase(object : CloudAiConfigPort {
-            override fun getConfig(): CloudAiConfigData = storedConfig
-            override fun saveConfig(apiKey: String, modelName: String, customEndpoint: String, enabled: Boolean) {
-                storedConfig = CloudAiConfigData(apiKey, modelName, customEndpoint, enabled)
-            }
-        })
-        val savedCfg = configUseCase.saveConfig("key123", "gemini-3.6-flash", "", true)
-        assertEquals("key123", savedCfg.apiKey)
-        assertTrue(savedCfg.isEnabled)
-
         val cardUpdates = MutableSharedFlow<List<String>>(extraBufferCapacity = 2)
         val card1 = ActionCard(id = "c1", photoId = photo.id, type = ActionCardType.PAYMENT, title = "Pay")
         val actionCardPort = object : ActionCardPort {
@@ -585,5 +574,208 @@ class UseCasesTest {
         assertEquals(setOf(photo.id), cardsUseCase.getPhotoIdsByType(ActionCardType.PAYMENT))
         val emissions = cardsUseCase.observeActionCards(photo.id).take(1).toList()
         assertEquals(listOf(listOf(card1)), emissions)
+    }
+
+    @Test
+    fun testDeletePhotoUseCaseConsentAndFinalizeFlow() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = PhotoRepository(InMemoryPersistenceDriver(), scope)
+        testScheduler.advanceUntilIdle()
+
+        val publicPhoto1 = Photo(
+            id = "device_10",
+            fileName = "Screenshot_10.png",
+            filePath = "content://media/external/images/media/10",
+            title = "Screen 10",
+            folderId = "folder_screenshots",
+            dateAdded = 1000L,
+            isScreenshot = true
+        )
+        val publicMissing = Photo(
+            id = "device_11",
+            fileName = "Screenshot_11.png",
+            filePath = "content://media/external/images/media/11",
+            title = "Screen 11",
+            folderId = "folder_screenshots",
+            dateAdded = 2000L,
+            isScreenshot = true
+        )
+        repo.syncDevicePhotos(listOf(publicPhoto1, publicMissing), emptyList())
+        val privatePhoto = repo.addPhoto(
+            fileName = "vault.png.enc",
+            filePath = "/files/photos/vault.png.enc",
+            title = "Vault",
+            isScreenshot = true,
+            dateAdded = 3000L
+        )
+        testScheduler.advanceUntilIdle()
+
+        val deletedLocal = mutableListOf<String>()
+        val purgedIds = mutableListOf<String>()
+        var changeStarted = 0
+        var changeEnded = 0
+        val consentCleaner = object : PhotoStorageCleanerPort {
+            override suspend fun deletePhysicalFile(filePath: String): Boolean {
+                deletedLocal.add(filePath)
+                return true
+            }
+
+            override fun purgePhotoData(photoId: String) {
+                purgedIds.add(photoId)
+            }
+
+            override suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean = true
+
+            override suspend fun deleteMediaStoreItems(uriStrings: List<String>): MediaStoreDeleteResult {
+                return MediaStoreDeleteResult(
+                    missingUris = uriStrings.filter { it.endsWith("/11") },
+                    consentRequiredUris = uriStrings.filter { it.endsWith("/10") }
+                )
+            }
+
+            override fun beginInternalMediaChange() { changeStarted++ }
+            override fun endInternalMediaChange() { changeEnded++ }
+        }
+
+        val deleteUseCase = DeletePhotoUseCase(repo, consentCleaner)
+        val targets = listOf(publicPhoto1, publicMissing, privatePhoto)
+        assertTrue(deleteUseCase.requiresPlatformConsent(targets))
+
+        val outcome = deleteUseCase.deletePhotos(targets)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(outcome is DeletePhotosOutcome.RequiresPlatformConsent)
+        assertEquals(listOf("content://media/external/images/media/10"), outcome.consentUris)
+        // Already-missing URI (device_11) is finalized immediately; pending publicPhoto1 & privatePhoto remain untouched until consent!
+        assertEquals(listOf("device_11"), purgedIds)
+        assertTrue(deletedLocal.isEmpty())
+        assertEquals(2, repo.photos.value.size)
+
+        val finalizedCount = deleteUseCase.finalizeDeletion(outcome.pendingPhotos)
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, finalizedCount)
+        assertEquals(listOf("/files/photos/vault.png.enc"), deletedLocal)
+        assertTrue(repo.photos.value.isEmpty())
+        assertEquals(1, changeStarted)
+        assertEquals(1, changeEnded)
+    }
+
+    @Test
+    fun testScanDevicePhotosPurgesExternallyDeletedAndHandlesZeroRemainingPhotos() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = PhotoRepository(InMemoryPersistenceDriver(), scope)
+        testScheduler.advanceUntilIdle()
+
+        val devicePhoto = Photo(
+            id = "device_77",
+            fileName = "Screenshot_77.png",
+            filePath = "content://media/external/images/media/77",
+            title = "Screen 77",
+            folderId = "Screenshots",
+            dateAdded = 10_000L,
+            isScreenshot = true
+        )
+        val manualPhoto = repo.addPhoto(
+            fileName = "imported.jpg.enc",
+            filePath = "/files/photos/imported.jpg.enc",
+            title = "Imported",
+            isScreenshot = true,
+            dateAdded = 5_000L
+        )
+        repo.syncDevicePhotos(listOf(devicePhoto), emptyList())
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, repo.photos.value.size)
+
+        var currentOutput = DeviceScanOutput(photos = emptyList(), folders = emptyList(), scanSucceeded = false)
+        val scanner = object : MediaScannerPort {
+            override suspend fun scanDeviceImages(): DeviceScanOutput = currentOutput
+        }
+        val cleaner = FakeStorageCleaner()
+        val scanUseCase = ScanDevicePhotosUseCase(
+            mediaScanner = scanner,
+            repository = repo,
+            vaultPort = FakeVaultPort(enabled = false),
+            queueSyncPort = FakeQueueSyncPort(),
+            storageCleaner = cleaner
+        )
+
+        // Failed scan must NOT wipe existing device photos
+        scanUseCase()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, repo.photos.value.size)
+        assertTrue(cleaner.purgedIds.isEmpty())
+
+        // Succeeded empty scan (user deleted the last screenshot externally) MUST remove devicePhoto & purge SQLite, preserving manual import
+        currentOutput = DeviceScanOutput(photos = emptyList(), folders = emptyList(), scanSucceeded = true)
+        scanUseCase()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(manualPhoto.id), repo.photos.value.map { it.id })
+        assertEquals(listOf("device_77"), cleaner.purgedIds)
+    }
+
+    @Test
+    fun testBatchEditAndBatchVaultPhotosUseCases() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = PhotoRepository(InMemoryPersistenceDriver(), scope)
+        testScheduler.advanceUntilIdle()
+
+        val p1 = Photo(
+            id = "device_1",
+            fileName = "S1.png",
+            filePath = "content://media/external/images/media/1",
+            title = "S1",
+            folderId = "folder_screenshots",
+            dateAdded = 1000L,
+            isScreenshot = true
+        )
+        val p2 = Photo(
+            id = "device_2",
+            fileName = "S2.png",
+            filePath = "content://media/external/images/media/2",
+            title = "S2",
+            folderId = "folder_screenshots",
+            dateAdded = 2000L,
+            isScreenshot = true
+        )
+        repo.syncDevicePhotos(listOf(p1, p2), emptyList())
+        testScheduler.advanceUntilIdle()
+
+        val ftsIndexed = mutableListOf<String>()
+        val ftsPort = object : FtsIndexPort {
+            override fun indexPhotoFts(
+                photoId: String,
+                title: String,
+                scrubbedText: String,
+                intent: String,
+                categoryNames: String,
+                semanticTags: String
+            ) {
+                ftsIndexed.add("$photoId:$categoryNames")
+            }
+        }
+        val queuePort = FakeQueueSyncPort()
+        val batchEdit = BatchEditPhotosUseCase(repo, ftsPort, queuePort)
+
+        assertEquals(2, batchEdit.setFavorite(listOf(p1.id, p2.id), true))
+        testScheduler.advanceUntilIdle()
+        assertTrue(repo.photos.value.all { it.isFavorite })
+
+        assertEquals(2, batchEdit.assignCategory(listOf(p1.id, p2.id), "cat_tobuy"))
+        testScheduler.advanceUntilIdle()
+        assertTrue(repo.photos.value.all { "cat_tobuy" in it.categoryIds })
+        assertEquals(2, ftsIndexed.size)
+
+        assertEquals(1, batchEdit.removeCategory(listOf(p1.id), "cat_tobuy"))
+        testScheduler.advanceUntilIdle()
+        assertFalse("cat_tobuy" in repo.photos.value.first { it.id == p1.id }.categoryIds)
+        assertTrue("cat_tobuy" in repo.photos.value.first { it.id == p2.id }.categoryIds)
+
+        val vaultPort = FakeVaultPort(enabled = false, allFilesAccess = true)
+        val vaultUseCase = VaultPhotoUseCase(vaultPort, queuePort, repo)
+        val batchVaultRes = vaultUseCase.vaultPhotos(repo.photos.value).getOrThrow()
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, batchVaultRes.successCount)
+        assertTrue(vaultPort.isVaultEnabled())
+        assertTrue(repo.photos.value.all { it.filePath.endsWith(".enc") })
     }
 }

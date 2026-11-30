@@ -11,7 +11,6 @@ import com.example.test2.shared.models.PhotoComparators
 import com.example.test2.shared.models.PhotoFilter
 import com.example.test2.shared.models.SortOption
 import com.example.test2.shared.models.UserAccountTier
-import com.example.test2.shared.utils.VietnameseUtils
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +56,8 @@ data class PhotoAiMetadataUpdate(
 class PhotoRepository(
     private val persistenceDriver: PersistenceDriver = InMemoryPersistenceDriver(),
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
-    private val onError: (String, Throwable) -> Unit = { _, _ -> }
+    private val onError: (String, Throwable) -> Unit = { _, _ -> },
+    private val isEarlyAccessUnlimited: Boolean = UserAccountTier.IS_EARLY_ACCESS_UNLIMITED
 ) : IPhotoRepository {
     companion object {
         /**
@@ -265,10 +265,6 @@ class PhotoRepository(
     }
 
     // Filter controls
-    override fun updateFilter(filter: PhotoFilter) {
-        _currentFilter.value = filter
-    }
-
     override fun setFolderFilter(folderId: String?) {
         _currentFilter.value = _currentFilter.value.copy(folderId = folderId)
     }
@@ -279,10 +275,6 @@ class PhotoRepository(
 
     override fun toggleFavoriteFilter() {
         _currentFilter.value = _currentFilter.value.copy(onlyFavorites = !_currentFilter.value.onlyFavorites)
-    }
-
-    override fun toggleScreenshotsFilter() {
-        _currentFilter.value = _currentFilter.value.copy(onlyScreenshots = !_currentFilter.value.onlyScreenshots)
     }
 
     override fun setActionCardFilter(actionCardType: ActionCardType?, matchingPhotoIds: Set<String>?) {
@@ -364,7 +356,7 @@ class PhotoRepository(
             checkMonthlyQuotaReset(nowMillis)
         }
         val tier = _accountTier.value
-        return tier.isPro || tier.aiScansUsedThisMonth < tier.aiScansQuota
+        return isEarlyAccessUnlimited || tier.isPro || tier.aiScansUsedThisMonth < tier.aiScansQuota
     }
 
     override fun incrementQuotaUsage(nowMillis: Long): Boolean {
@@ -372,7 +364,7 @@ class PhotoRepository(
             checkMonthlyQuotaReset(nowMillis)
         }
         val tier = _accountTier.value
-        if (!tier.isPro && tier.aiScansUsedThisMonth >= tier.aiScansQuota) {
+        if (!isEarlyAccessUnlimited && !tier.isPro && tier.aiScansUsedThisMonth >= tier.aiScansQuota) {
             return false
         }
         _accountTier.value = tier.copy(aiScansUsedThisMonth = tier.aiScansUsedThisMonth + 1)
@@ -598,7 +590,7 @@ class PhotoRepository(
     }
 
     // Sync device scanned photos and folders
-    override fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>) {
+    override fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>): List<Photo> {
         val existingPhotoMap = _photos.value.associateBy { it.filePath }
         val existingById = _photos.value.associateBy { it.id }
         val existingFolderMap = _folders.value.associateBy { it.name.lowercase() }
@@ -685,8 +677,12 @@ class PhotoRepository(
             }
         }
 
-        _photos.value = mergedPhotos.sortedWith(chronologicalDescComparator)
+        val sortedMerged = mergedPhotos.sortedWith(chronologicalDescComparator)
+        val keptIds = sortedMerged.map { it.id }.toSet()
+        val removedPhotos = _photos.value.filter { it.id !in keptIds }
+        _photos.value = sortedMerged
         persistData()
+        return removedPhotos
     }
 
 
@@ -702,6 +698,24 @@ class PhotoRepository(
         }
         persistData()
         return newFavoriteState
+    }
+
+    override fun setPhotosFavorite(photoIds: Collection<String>, isFavorite: Boolean): Int {
+        if (photoIds.isEmpty()) return 0
+        val idSet = photoIds.toSet()
+        var updatedCount = 0
+        _photos.value = _photos.value.map { photo ->
+            if (photo.id in idSet && photo.isFavorite != isFavorite) {
+                updatedCount++
+                photo.copy(isFavorite = isFavorite)
+            } else {
+                photo
+            }
+        }
+        if (updatedCount > 0) {
+            persistData()
+        }
+        return updatedCount
     }
 
     override fun addPhoto(
@@ -794,19 +808,6 @@ class PhotoRepository(
         return target
     }
 
-    override fun movePhotosToFolder(photoIds: List<String>, targetFolderId: String) {
-        if (_folders.value.none { it.id == targetFolderId }) return
-        _photos.value = _photos.value.map { photo ->
-            if (photo.id in photoIds) {
-                photo.copy(folderId = targetFolderId)
-            } else {
-                photo
-            }
-        }
-        persistData()
-    }
-
-
     override fun createFolder(name: String, colorHex: String, iconName: String, timestamp: Long): Folder {
         val trimmed = name.trim()
         val id = "folder_${timestamp}_${_folders.value.size + 1}"
@@ -821,56 +822,6 @@ class PhotoRepository(
         _folders.value = _folders.value + folder
         persistData()
         return folder
-    }
-
-    override fun renameFolder(folderId: String, newName: String, colorHex: String?, iconName: String?): Folder? {
-        val trimmed = newName.trim()
-        if (trimmed.isBlank()) return null
-        var updatedFolder: Folder? = null
-        _folders.value = _folders.value.map { folder ->
-            if (folder.id == folderId) {
-                val updated = folder.copy(
-                    name = trimmed,
-                    colorHex = colorHex ?: folder.colorHex,
-                    iconName = iconName ?: folder.iconName
-                )
-                updatedFolder = updated
-                updated
-            } else {
-                folder
-            }
-        }
-        if (updatedFolder != null) {
-            persistData()
-        }
-        return updatedFolder
-    }
-
-    override fun deleteFolder(folderId: String): Boolean {
-        val folder = _folders.value.find { it.id == folderId } ?: return false
-        if (folder.isDefault) return false
-
-        val defaultFolder = _folders.value.firstOrNull { it.isDefault }
-            ?: _folders.value.firstOrNull { it.id != folderId }
-
-        val fallbackId = defaultFolder?.id ?: "folder_camera"
-
-        _photos.value = _photos.value.map { photo ->
-            if (photo.folderId == folderId) {
-                photo.copy(folderId = fallbackId)
-            } else {
-                photo
-            }
-        }
-
-        _folders.value = _folders.value.filterNot { it.id == folderId }
-
-        if (_currentFilter.value.folderId == folderId) {
-            setFolderFilter(null)
-        }
-
-        persistData()
-        return true
     }
 
     override fun createCategory(name: String, colorHex: String, iconName: String, timestamp: Long): Category? {
@@ -953,6 +904,29 @@ class PhotoRepository(
                 updatedCount++
                 photo.copy(
                     categoryIds = photo.categoryIds + categoryId,
+                    isCategoryUserModified = true
+                )
+            } else {
+                photo
+            }
+        }
+
+        if (updatedCount > 0) {
+            persistData()
+        }
+        return updatedCount
+    }
+
+    override fun removePhotosFromCategory(photoIds: Collection<String>, categoryId: String): Int {
+        if (categoryId.isBlank() || photoIds.isEmpty()) return 0
+        val targetIdSet = photoIds.toSet()
+        var updatedCount = 0
+
+        _photos.value = _photos.value.map { photo ->
+            if (photo.id in targetIdSet && categoryId in photo.categoryIds) {
+                updatedCount++
+                photo.copy(
+                    categoryIds = photo.categoryIds - categoryId,
                     isCategoryUserModified = true
                 )
             } else {

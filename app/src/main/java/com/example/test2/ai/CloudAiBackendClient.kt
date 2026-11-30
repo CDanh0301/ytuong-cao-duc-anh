@@ -13,13 +13,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * Token Bucket Rate Limiter to strictly throttle calls to Gemini Free Tier.
@@ -996,120 +992,6 @@ object CloudAiBackendClient {
         } catch (e: Exception) {
             AppLogger.e("CloudAiBackendClient", "verifyCustomCategoryCandidates failed: ${e.message}", e)
             emptyList()
-        }
-    }
-
-    suspend fun testConnection(
-        apiKey: String,
-        modelName: String = CloudAiDefaults.DEFAULT_MODEL,
-        customEndpoint: String = "",
-        proxyBaseUrl: String = CloudAiDefaults.PROXY_BASE_URL
-    ): Result<String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank() && customEndpoint.isBlank() && proxyBaseUrl.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Cloud AI Proxy or API key is not configured."))
-        }
-        try {
-            val urlString = resolveEndpointUrl(
-                modelName = modelName,
-                action = "generateContent",
-                customEndpoint = customEndpoint,
-                proxyBaseUrl = proxyBaseUrl
-            ) ?: return@withContext Result.failure(IllegalArgumentException("Endpoint must use HTTPS."))
-
-            val requestBody = JSONObject().apply {
-                val contentsArray = JSONArray().apply {
-                    val contentObj = JSONObject().apply {
-                        val partsArray = JSONArray().apply {
-                            put(JSONObject().apply { put("text", "Respond ONLY with JSON: {\"status\": \"ok\", \"model\": \"$modelName\"}") })
-                        }
-                        put("parts", partsArray)
-                    }
-                    put(contentObj)
-                }
-                put("contents", contentsArray)
-                put("generationConfig", JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                })
-            }
-
-            val conn = openHttpsConnection(
-                urlString = urlString,
-                apiKey = apiKey,
-                connectTimeoutMs = 8_000,
-                readTimeoutMs = 8_000
-            )
-
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(requestBody.toString()) }
-
-            val code = conn.responseCode
-            if (code in 200..299) {
-                Result.success("Connection Successful! Model '$modelName' is active and ready.")
-            } else {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
-                val parsedMsg = try {
-                    JSONObject(err).optJSONObject("error")?.optString("message") ?: err
-                } catch (_: Exception) {
-                    err
-                }
-                Result.failure(Exception("HTTP $code: $parsedMsg"))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    /**
-     * Fetches all available models directly from Google's models endpoint using the user's API key.
-     * Automatically filters models that support generateContent.
-     */
-    suspend fun fetchAvailableModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Please enter an API key first."))
-        }
-        try {
-            val conn = openHttpsConnection(
-                urlString = GEMINI_BASE_URL,
-                apiKey = apiKey,
-                method = "GET",
-                connectTimeoutMs = 8_000,
-                readTimeoutMs = 8_000
-            )
-
-            val code = conn.responseCode
-            if (code in 200..299) {
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                val root = JSONObject(responseText)
-                val modelsArray = root.optJSONArray("models") ?: JSONArray()
-                val modelsList = mutableListOf<String>()
-                for (i in 0 until modelsArray.length()) {
-                    val m = modelsArray.getJSONObject(i)
-                    val methods = m.optJSONArray("supportedGenerationMethods")
-                    var supportsGenerateContent = false
-                    if (methods != null) {
-                        for (j in 0 until methods.length()) {
-                            if (methods.optString(j) == "generateContent") {
-                                supportsGenerateContent = true
-                                break
-                            }
-                        }
-                    }
-                    if (supportsGenerateContent) {
-                        val name = m.optString("name").removePrefix("models/")
-                        modelsList.add(name)
-                    }
-                }
-                Result.success(modelsList.sorted())
-            } else {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
-                val parsedMsg = try {
-                    JSONObject(err).optJSONObject("error")?.optString("message") ?: err
-                } catch (_: Exception) {
-                    err
-                }
-                Result.failure(Exception("HTTP $code: $parsedMsg"))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.test2.security
 
+import com.example.test2.data.local.prefs.VaultPrefsDataSource
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.repository.InMemoryPersistenceDriver
 import com.example.test2.shared.repository.PhotoRepository
@@ -235,26 +236,26 @@ class PrivacyVaultLogicTest {
         // Helper replicating shouldVault logic
         fun shouldVault(isEnabled: Boolean, scope: String, photoDate: Long): Boolean {
             if (!isEnabled) return false
-            if (scope == PrivacyVaultManager.SCOPE_NEW_ONLY) {
+            if (scope == VaultPrefsDataSource.SCOPE_NEW_ONLY) {
                 return photoDate >= enabledSince
             }
             return true
         }
 
         // Disabled mode: never vault
-        assertFalse(shouldVault(false, PrivacyVaultManager.SCOPE_ALL, oldPhotoDate))
-        assertFalse(shouldVault(false, PrivacyVaultManager.SCOPE_ALL, newPhotoDate))
-        assertFalse(shouldVault(false, PrivacyVaultManager.SCOPE_NEW_ONLY, newPhotoDate))
+        assertFalse(shouldVault(false, VaultPrefsDataSource.SCOPE_ALL, oldPhotoDate))
+        assertFalse(shouldVault(false, VaultPrefsDataSource.SCOPE_ALL, newPhotoDate))
+        assertFalse(shouldVault(false, VaultPrefsDataSource.SCOPE_NEW_ONLY, newPhotoDate))
 
         // SCOPE_ALL: vaults both old and new photos
-        assertTrue(shouldVault(true, PrivacyVaultManager.SCOPE_ALL, oldPhotoDate))
-        assertTrue(shouldVault(true, PrivacyVaultManager.SCOPE_ALL, newPhotoDate))
+        assertTrue(shouldVault(true, VaultPrefsDataSource.SCOPE_ALL, oldPhotoDate))
+        assertTrue(shouldVault(true, VaultPrefsDataSource.SCOPE_ALL, newPhotoDate))
 
         // SCOPE_NEW_ONLY: protects ONLY new photos, keeps old photos untouched!
         assertFalse("Old photo before enablement timestamp should NOT be vaulted",
-            shouldVault(true, PrivacyVaultManager.SCOPE_NEW_ONLY, oldPhotoDate))
+            shouldVault(true, VaultPrefsDataSource.SCOPE_NEW_ONLY, oldPhotoDate))
         assertTrue("New photo taken after enablement timestamp MUST be vaulted",
-            shouldVault(true, PrivacyVaultManager.SCOPE_NEW_ONLY, newPhotoDate))
+            shouldVault(true, VaultPrefsDataSource.SCOPE_NEW_ONLY, newPhotoDate))
     }
 
     @Test
@@ -1059,21 +1060,21 @@ class PrivacyVaultLogicTest {
 
     @Test
     fun testSanitizeRestoreFileNameStripsIllegalCharsAndPreservesExtension() {
-        val sanitized = PrivacyVaultManager.sanitizeRestoreFileName(
+        val sanitized = VaultManagerImpl.sanitizeRestoreFileNameCore(
             rawTitle = "Hóa đơn 25/11/2026: Tiền điện?.png",
             encryptedFilePath = "/data/user/0/com.example.test2/files/photos/secure_vault_1234.png.enc",
             fallbackFileName = "secure_vault_1234.png.enc"
         )
         assertEquals("Hóa đơn 25_11_2026_ Tiền điện.png", sanitized)
 
-        val fallback = PrivacyVaultManager.sanitizeRestoreFileName(
+        val fallback = VaultManagerImpl.sanitizeRestoreFileNameCore(
             rawTitle = "secure_vault_1234",
             encryptedFilePath = "/data/user/0/com.example.test2/files/photos/secure_vault_1234.jpg.enc",
             fallbackFileName = "Screenshot_Backup.jpg.enc"
         )
         assertEquals("Screenshot_Backup.jpg", fallback)
 
-        val generated = PrivacyVaultManager.sanitizeRestoreFileName(
+        val generated = VaultManagerImpl.sanitizeRestoreFileNameCore(
             rawTitle = "///:::",
             encryptedFilePath = "/data/user/0/com.example.test2/files/photos/secure_vault_999.webp.enc",
             fallbackFileName = "secure_vault_999.webp.enc"
@@ -1204,5 +1205,43 @@ class PrivacyVaultLogicTest {
         assertEquals(expectedDescTitles.reversed(), repo.filteredPhotos.value.map { it.title })
         repo.setSortOption(com.example.test2.shared.models.SortOption.DATE_DESC)
         assertEquals(expectedDescTitles, repo.filteredPhotos.value.map { it.title })
+    }
+
+    @Test
+    fun testStreamEncryptionUsesEnc2EnvelopeAndRoundtripsLargePayload() {
+        val tempFile = File.createTempFile("vault_enc2_large", ".png.enc").apply { deleteOnExit() }
+        // 1.2 MB deterministic payload to exercise buffered 64KB streaming & ENC2 envelope
+        val originalBytes = ByteArray(1_200_000) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+
+        ByteArrayInputStream(originalBytes).use { input ->
+            LocalCryptoManager.encryptStreamToFile(input, tempFile)
+        }
+
+        val rawHeader = tempFile.inputStream().use { it.readNBytes(4) }
+        assertArrayEquals(byteArrayOf(0x45, 0x4E, 0x43, 0x32), rawHeader)
+        assertTrue(LocalCryptoManager.isEncrypted(tempFile))
+
+        val decryptedFirst = LocalCryptoManager.readDecryptedBytes(tempFile)
+        assertArrayEquals(originalBytes, decryptedFirst)
+
+        // Verify cached master key handle works across repeated reads and after invalidation
+        LocalCryptoManager.invalidateCachedKey()
+        val decryptedSecond = LocalCryptoManager.openDecryptedInputStream(tempFile).use { it.readBytes() }
+        assertArrayEquals(originalBytes, decryptedSecond)
+    }
+
+    @Test
+    fun testLegacyEnc1StreamRemainsReadableAfterEnc2Upgrade() {
+        val tempFile = File.createTempFile("vault_enc1_legacy", ".jpg.enc").apply { deleteOnExit() }
+        val originalBytes = "Legacy ENC1 encrypted screenshot payload bytes 2025".toByteArray(Charsets.UTF_8)
+
+        // LocalCryptoManager.encrypt writes ENC1 format
+        val legacyEnc1Bytes = LocalCryptoManager.encrypt(originalBytes)
+        assertArrayEquals(byteArrayOf(0x45, 0x4E, 0x43, 0x31), legacyEnc1Bytes.sliceArray(0..3))
+        tempFile.writeBytes(legacyEnc1Bytes)
+
+        assertTrue(LocalCryptoManager.isEncrypted(tempFile))
+        val readBack = LocalCryptoManager.openDecryptedInputStream(tempFile).use { it.readBytes() }
+        assertArrayEquals(originalBytes, readBack)
     }
 }

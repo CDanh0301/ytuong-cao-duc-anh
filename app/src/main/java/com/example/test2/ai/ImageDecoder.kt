@@ -61,6 +61,11 @@ object ImageDecoder {
 
     private fun decodeInternal(context: Context, path: String, maxPixels: Int): Decoded? {
         AppLogger.d("ImageDecoder", "decodeInternal starting for $path")
+        val sourceFile = File(path)
+        if (sourceFile.exists() && LocalCryptoManager.isEncrypted(sourceFile)) {
+            return decodeEncryptedInternal(sourceFile, path, maxPixels)
+        }
+
         val rotationDegrees = getRotationDegrees(context, path)
 
         // 1. Measure dimensions
@@ -77,11 +82,7 @@ object ImageDecoder {
         }
 
         // 2. Compute inSampleSize (power of 2)
-        var sampleSize = 1
-        var curPixels = (origW.toLong() * origH.toLong())
-        while (curPixels / (sampleSize.toLong() * sampleSize.toLong()) > (maxPixels * 1.35)) {
-            sampleSize *= 2
-        }
+        val sampleSize = computeSampleSize(origW, origH, maxPixels)
 
         // 3. Decode scaled down bitmap
         val options = BitmapFactory.Options().apply {
@@ -98,8 +99,74 @@ object ImageDecoder {
         }
 
         // 4. Fine scale if still above maxPixels
+        val finalBitmap = downscaleIfNeeded(decodedBitmap, maxPixels)
+        AppLogger.d("ImageDecoder", "decodeInternal SUCCESS for $path: ${finalBitmap.width}x${finalBitmap.height}")
+        return Decoded(finalBitmap, rotationDegrees)
+    }
+
+    /**
+     * Single-pass decryption for encrypted vault files so EXIF, bounds, and bitmap decode
+     * never decrypt the file three separate times.
+     */
+    private fun decodeEncryptedInternal(sourceFile: File, path: String, maxPixels: Int): Decoded? {
+        val decryptedBytes = LocalCryptoManager.readDecryptedBytes(sourceFile)
+        if (decryptedBytes.isEmpty()) {
+            AppLogger.e("ImageDecoder", "Encrypted file decrypted to empty bytes for $path")
+            return null
+        }
+
+        val rotationDegrees = try {
+            java.io.ByteArrayInputStream(decryptedBytes).use { stream ->
+                exifOrientationToDegrees(
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            0
+        }
+
+        val boundsOpts = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(decryptedBytes, 0, decryptedBytes.size, boundsOpts)
+        val origW = boundsOpts.outWidth
+        val origH = boundsOpts.outHeight
+        if (origW <= 0 || origH <= 0) {
+            AppLogger.e("ImageDecoder", "Encrypted measureBounds invalid ($origW x $origH) for $path")
+            return null
+        }
+
+        val sampleSize = computeSampleSize(origW, origH, maxPixels)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decodedBitmap = BitmapFactory.decodeByteArray(decryptedBytes, 0, decryptedBytes.size, decodeOpts)
+        if (decodedBitmap == null) {
+            AppLogger.e("ImageDecoder", "decodeByteArray returned null for $path with sampleSize=$sampleSize")
+            return null
+        }
+
+        val finalBitmap = downscaleIfNeeded(decodedBitmap, maxPixels)
+        AppLogger.d("ImageDecoder", "decodeEncryptedInternal SUCCESS for $path: ${finalBitmap.width}x${finalBitmap.height}")
+        return Decoded(finalBitmap, rotationDegrees)
+    }
+
+    private fun computeSampleSize(origW: Int, origH: Int, maxPixels: Int): Int {
+        var sampleSize = 1
+        val curPixels = origW.toLong() * origH.toLong()
+        while (curPixels / (sampleSize.toLong() * sampleSize.toLong()) > (maxPixels * 1.35)) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun downscaleIfNeeded(decodedBitmap: Bitmap, maxPixels: Int): Bitmap {
         val actualPixels = decodedBitmap.width.toLong() * decodedBitmap.height.toLong()
-        val finalBitmap = if (actualPixels > (maxPixels * 1.35)) {
+        return if (actualPixels > (maxPixels * 1.35)) {
             val scale = sqrt(maxPixels.toDouble() / actualPixels.toDouble())
             val targetW = (decodedBitmap.width * scale).roundToInt().coerceAtLeast(1)
             val targetH = (decodedBitmap.height * scale).roundToInt().coerceAtLeast(1)
@@ -111,9 +178,15 @@ object ImageDecoder {
         } else {
             decodedBitmap
         }
+    }
 
-        AppLogger.d("ImageDecoder", "decodeInternal SUCCESS for $path: ${finalBitmap.width}x${finalBitmap.height}")
-        return Decoded(finalBitmap, rotationDegrees)
+    private fun exifOrientationToDegrees(orientation: Int): Int {
+        return when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
     }
 
     private fun measureBounds(context: Context, path: String): Pair<Int, Int>? {

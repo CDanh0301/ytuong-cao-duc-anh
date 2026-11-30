@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,16 +64,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.test2.shared.models.AgingSettings
 import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.DefaultCategories
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.models.UserAccountTier
+import com.example.test2.storage.ImageDisplayTier
 import com.example.test2.ui.components.AppScreenHeader
+import com.example.test2.ui.components.rememberPhotoImageRequest
 import com.example.test2.ui.theme.AppColors
 import com.example.test2.ui.theme.IconsHelper
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -94,6 +92,9 @@ fun HousekeepingScreen(
     isClutterExpanded: Boolean = false,
     onToggleClutterExpanded: () -> Unit = {},
     onCleanClutter: (List<Photo>) -> Unit,
+    pendingConfirmCleanPhotos: List<Photo> = emptyList(),
+    onConfirmCleanClutter: () -> Unit = {},
+    onDismissCleanClutter: () -> Unit = {},
     onDeleteSinglePhoto: (Photo) -> Unit,
     onAddToCalendar: (Photo) -> Unit,
     onPhotoClick: (Photo) -> Unit,
@@ -102,7 +103,6 @@ fun HousekeepingScreen(
     agingMonitorInfo: Triple<Long, Int, Long> = Triple(0L, 0, 0L),
     onRunAgingScanNow: () -> Unit = {}
 ) {
-    var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showAgingSettingsDialog by remember { mutableStateOf(false) }
 
     val pendingEventPhotos = remember(photos) {
@@ -132,7 +132,7 @@ fun HousekeepingScreen(
                 icon = Icons.Default.AutoAwesome,
                 title = "Sắp xếp.",
                 subtitle = "Sự kiện lịch phát hiện được & Dọn ảnh chụp màn hình cũ",
-                kicker = "Trợ lý dọn dẹp"
+                kicker = "MemoCap"
             )
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -355,7 +355,7 @@ fun HousekeepingScreen(
                     horizontalArrangement = Arrangement.End
                 ) {
                     Button(
-                        onClick = { showBatchDeleteDialog = true },
+                        onClick = { onCleanClutter(agingPhotos) },
                         colors = ButtonDefaults.buttonColors(containerColor = AppColors.TerracottaAlert),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
@@ -439,13 +439,14 @@ fun HousekeepingScreen(
         }
     }
 
-    if (showBatchDeleteDialog) {
+    if (pendingConfirmCleanPhotos.isNotEmpty()) {
+        val pendingBytes = pendingConfirmCleanPhotos.sumOf { it.fileSizeBytes }
         AlertDialog(
-            onDismissRequest = { showBatchDeleteDialog = false },
+            onDismissRequest = onDismissCleanClutter,
             containerColor = AppColors.SurfaceAlabaster,
             title = {
                 Text(
-                    "Dọn dẹp ${agingPhotos.size} ảnh chụp màn hình cũ?",
+                    "Dọn dẹp ${pendingConfirmCleanPhotos.size} ảnh chụp màn hình cũ?",
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold,
                     color = AppColors.DeepPineText
@@ -453,23 +454,20 @@ fun HousekeepingScreen(
             },
             text = {
                 Text(
-                    "Thao tác này sẽ xóa ${agingPhotos.size} ảnh chụp màn hình cũ hơn ${agingSettings.retentionDays} ngày, giải phóng khoảng ${formatFileSize(totalClutterBytes)} dung lượng bộ nhớ.",
+                    "Thao tác này sẽ xóa ${pendingConfirmCleanPhotos.size} ảnh chụp màn hình cũ hơn ${agingSettings.retentionDays} ngày, giải phóng khoảng ${formatFileSize(pendingBytes)} dung lượng bộ nhớ.",
                     color = AppColors.WarmTaupeText
                 )
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        showBatchDeleteDialog = false
-                        onCleanClutter(agingPhotos)
-                    },
+                    onClick = onConfirmCleanClutter,
                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.TerracottaAlert)
                 ) {
                     Text("Xóa tất cả")
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = { showBatchDeleteDialog = false }) {
+                OutlinedButton(onClick = onDismissCleanClutter) {
                     Text("Hủy", color = AppColors.WarmTaupeText)
                 }
             }
@@ -808,11 +806,7 @@ fun EventCard(
         }
     }
 
-    val imageSource = if (photo.filePath.startsWith("content://")) {
-        android.net.Uri.parse(photo.filePath)
-    } else {
-        File(photo.filePath)
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
 
     Card(
         modifier = Modifier
@@ -831,10 +825,7 @@ fun EventCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(imageSource)
-                    .crossfade(true)
-                    .build(),
+                model = imageRequest,
                 contentDescription = photo.title,
                 modifier = Modifier
                     .size(64.dp)
@@ -939,11 +930,7 @@ fun ClutterItemCard(
     onDelete: () -> Unit,
     onPhotoClick: () -> Unit
 ) {
-    val imageSource = if (photo.filePath.startsWith("content://")) {
-        android.net.Uri.parse(photo.filePath)
-    } else {
-        File(photo.filePath)
-    }
+    val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
 
     val daysOld = remember(photo.dateAdded) {
         val diffMillis = System.currentTimeMillis() - photo.dateAdded
@@ -968,10 +955,7 @@ fun ClutterItemCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(imageSource)
-                    .crossfade(true)
-                    .build(),
+                model = imageRequest,
                 contentDescription = photo.title,
                 modifier = Modifier
                     .size(54.dp)

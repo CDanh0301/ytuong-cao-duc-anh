@@ -1,10 +1,14 @@
 package com.example.test2.search
 
+import android.app.Activity
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +30,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -73,6 +76,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.test2.di.AppViewModelFactory
+import com.example.test2.presentation.gallery.GalleryUiEvent
 import com.example.test2.presentation.gallery.GalleryViewModel
 import com.example.test2.presentation.housekeeping.HousekeepingViewModel
 import com.example.test2.presentation.vault.VaultUiEvent
@@ -149,6 +153,33 @@ class QuickSearchActivity : FragmentActivity() {
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                val mediaDeleteLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    galleryViewModel.onMediaStoreDeleteResult(result.resultCode == Activity.RESULT_OK)
+                }
+
+                LaunchedEffect(galleryViewModel) {
+                    galleryViewModel.events.collect { event ->
+                        when (event) {
+                            is GalleryUiEvent.RequestMediaStoreDelete -> {
+                                val sender = SystemBridgeHelper.buildMediaStoreDeleteIntentSender(
+                                    activity = this@QuickSearchActivity,
+                                    uriStrings = event.uriStrings
+                                )
+                                if (sender != null) {
+                                    mediaDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                } else {
+                                    galleryViewModel.onMediaStoreDeleteResult(false)
+                                }
+                            }
+                            is GalleryUiEvent.ShowMessage -> {
+                                Toast.makeText(this@QuickSearchActivity, event.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 }
 
                 LaunchedEffect(vaultViewModel) {
@@ -509,23 +540,29 @@ class QuickSearchActivity : FragmentActivity() {
                             photo = photo,
                             folders = galleryState.folders,
                             categories = galleryState.categories,
+                            isVaultEnabled = vaultState.isVaultEnabled,
                             onDismiss = { galleryViewModel.closePhotoSettings() },
                             onSave = { title, description, folderId, categoryIds, isFav ->
                                 galleryViewModel.updatePhotoDetails(photo.id, title, description, folderId, categoryIds, isFav)
                             },
-                            onDelete = { galleryViewModel.setPhotoToDelete(it) },
+                            onDelete = { galleryViewModel.requestDeletePhoto(it) },
                             onScanPhoto = { galleryViewModel.scanSinglePhoto(it) },
                             onRestoreSinglePhoto = { vaultViewModel.restoreSinglePhoto(it) },
                             onVaultSinglePhoto = { vaultViewModel.vaultSinglePhoto(it) }
                         )
                     }
 
-                    galleryState.photoToDelete?.let { photo ->
+                    if (galleryState.photosToConfirmDelete.isNotEmpty()) {
+                        val targets = galleryState.photosToConfirmDelete
                         ConfirmDeleteDialog(
-                            title = "Xóa ảnh?",
-                            message = "Bạn có chắc chắn muốn xóa '${photo.title}'? Hành động này không thể hoàn tác.",
-                            onDismiss = { galleryViewModel.setPhotoToDelete(null) },
-                            onConfirm = { galleryViewModel.deletePhotoConfirmed(photo) }
+                            title = if (targets.size == 1) "Xóa ảnh?" else "Xóa ${targets.size} ảnh?",
+                            message = if (targets.size == 1) {
+                                "Bạn có chắc chắn muốn xóa '${targets.first().title}'? Ảnh sẽ bị xóa vĩnh viễn khỏi thiết bị và không thể hoàn tác."
+                            } else {
+                                "Bạn có chắc chắn muốn xóa ${targets.size} ảnh đã chọn? Ảnh sẽ bị xóa vĩnh viễn khỏi thiết bị và không thể hoàn tác."
+                            },
+                            onDismiss = { galleryViewModel.dismissConfirmDelete() },
+                            onConfirm = { galleryViewModel.confirmPendingDelete() }
                         )
                     }
                 }

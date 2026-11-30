@@ -13,12 +13,7 @@ import com.example.test2.presentation.vault.VaultActionCoordinator
 import com.example.test2.presentation.vault.VaultStateStore
 import com.example.test2.security.IVaultManager
 import com.example.test2.shared.models.ActionCardType
-import com.example.test2.shared.models.AgingSettings
-import com.example.test2.shared.models.Category
-import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
-import com.example.test2.shared.models.PhotoFilter
-import com.example.test2.shared.models.UserAccountTier
 import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.BackgroundSyncPort
 import com.example.test2.shared.usecases.MediaObserverPort
@@ -83,11 +78,6 @@ class PhotoAppViewModel(
 
     val photos: StateFlow<List<Photo>> = repository.photos
     val filteredPhotos: StateFlow<List<Photo>> = repository.filteredPhotos
-    val folders: StateFlow<List<Folder>> = repository.folders
-    val categories: StateFlow<List<Category>> = repository.categories
-    val currentFilter: StateFlow<PhotoFilter> = repository.currentFilter
-    val accountTier: StateFlow<UserAccountTier> = repository.accountTier
-    val agingSettings: StateFlow<AgingSettings> = repository.agingSettings
 
     val activeTab: StateFlow<AppTab> = navigationState.activeTab.asStateFlow()
     val viewingPhotoId: StateFlow<String?> = navigationState.viewingPhotoId.asStateFlow()
@@ -98,7 +88,6 @@ class PhotoAppViewModel(
     val restoreProgress: StateFlow<RestoreProgress> = vaultState.restoreProgress.asStateFlow()
     val showRestoreSuccessBanner: StateFlow<String?> = vaultState.showRestoreSuccessBanner.asStateFlow()
     val isScanning: StateFlow<Boolean> = orchestrator.isScanning
-    val pendingAiCount: StateFlow<Int> = orchestrator.pendingAiCount
     val activeActionCardType: StateFlow<ActionCardType> = repository.currentFilter
         .map { it.actionCardType ?: ActionCardType.ALL }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ActionCardType.ALL)
@@ -229,10 +218,6 @@ class PhotoAppViewModel(
 
     fun registerMediaObserver() = mediaObserver.register()
 
-    fun notifyAppBackgrounded() {
-        vaultState.lastBackgroundTimestamp = System.currentTimeMillis()
-    }
-
     fun unlockApp() {
         vaultState.isAppUnlocked.value = true
         vaultState.lastBackgroundTimestamp = 0L
@@ -244,7 +229,6 @@ class PhotoAppViewModel(
     fun vaultSinglePhoto(photo: Photo) = vaultCoordinator.vaultSinglePhoto(photo, viewModelScope)
 
     override fun onCleared() {
-        super.onCleared()
         mediaObserver.unregister()
         containerScope?.cancel()
     }

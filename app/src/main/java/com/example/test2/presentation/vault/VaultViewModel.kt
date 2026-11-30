@@ -103,7 +103,6 @@ class VaultViewModel(
     fun dismissRequireDeviceLockDialog() { vaultState.showRequireDeviceLockDialog.value = false }
     fun dismissVaultPermissionDeniedBanner() { vaultState.showVaultPermissionDeniedBanner.value = null }
     fun dismissRestoreSuccessBanner() { vaultState.showRestoreSuccessBanner.value = null }
-    fun dismissAllFilesAccessDialog() { vaultState.showAllFilesAccessDialog.value = false }
     fun dismissEnableVaultScopeDialog() { vaultState.showEnableVaultScopeDialog.value = false }
     fun dismissDisableVaultDialog() { vaultState.showDisableVaultDialog.value = false }
 
@@ -154,12 +153,6 @@ class VaultViewModel(
         vaultState.lastBackgroundTimestamp = 0L
     }
 
-    fun lockApp() {
-        if (vaultState.isVaultEnabled.value) {
-            vaultState.isAppUnlocked.value = false
-        }
-    }
-
     fun requestDisableVault() {
         val vaultedCount = repository.photos.value.count {
             it.filePath.isEncryptedPath() || (it.isScreenshot && !it.filePath.startsWith("content://"))
@@ -179,4 +172,6 @@ class VaultViewModel(
     fun restoreAllVaultedPhotos() = vaultCoordinator.restoreAllVaultedPhotos(viewModelScope)
     fun restoreSinglePhoto(photo: Photo) = vaultCoordinator.restoreSinglePhoto(photo, viewModelScope)
     fun vaultSinglePhoto(photo: Photo) = vaultCoordinator.vaultSinglePhoto(photo, viewModelScope)
+    fun vaultMultiplePhotos(photos: List<Photo>, onCompleted: () -> Unit = {}) =
+        vaultCoordinator.vaultMultiplePhotos(photos, viewModelScope, onCompleted)
 }

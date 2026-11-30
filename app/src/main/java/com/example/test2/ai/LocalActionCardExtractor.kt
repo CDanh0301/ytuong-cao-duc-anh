@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.test2.ai.cards.ActionCardExtractorV2
-import com.example.test2.ai.cards.LegacyActionCardExtractor
-import com.example.test2.ai.cards.QualityFlags
 import com.example.test2.shared.models.ActionCard
 import com.example.test2.storage.LocalCryptoManager
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +13,6 @@ import java.io.File
 
 /**
  * Facade entry point for Smart Action Card extraction.
- * Routes to ActionCardExtractorV2 or LegacyActionCardExtractor based on QualityFlags.
  */
 object LocalActionCardExtractor {
 
@@ -28,30 +25,20 @@ object LocalActionCardExtractor {
         lines: List<OcrLine>? = null,
         decodedBitmap: Bitmap? = null
     ): List<ActionCard> = withContext(Dispatchers.IO) {
-        if (QualityFlags.NEW_CONTACT_EXTRACTOR && QualityFlags.NEW_ADDRESS_EXTRACTOR) {
-            val bitmap = decodedBitmap ?: loadDecryptedBitmap(context, filePath)
-            val shouldRecycle = decodedBitmap == null && bitmap != null
-            try {
-                ActionCardExtractorV2.extractCardsFromBitmapAndText(
-                    bitmap = bitmap,
-                    photoId = photoId,
-                    rawOcrText = rawOcrText,
-                    photoTitle = photoTitle,
-                    ocrLines = lines
-                )
-            } finally {
-                if (shouldRecycle) {
-                    bitmap?.recycle()
-                }
-            }
-        } else {
-            LegacyActionCardExtractor.extractCards(
-                context = context,
-                filePath = filePath,
+        val bitmap = decodedBitmap ?: loadDecryptedBitmap(context, filePath)
+        val shouldRecycle = decodedBitmap == null && bitmap != null
+        try {
+            ActionCardExtractorV2.extractCardsFromBitmapAndText(
+                bitmap = bitmap,
                 photoId = photoId,
                 rawOcrText = rawOcrText,
-                photoTitle = photoTitle
+                photoTitle = photoTitle,
+                ocrLines = lines
             )
+        } finally {
+            if (shouldRecycle) {
+                bitmap?.recycle()
+            }
         }
     }
 
@@ -61,20 +48,11 @@ object LocalActionCardExtractor {
         photoTitle: String = "",
         lines: List<OcrLine>? = null
     ): List<ActionCard> {
-        return if (QualityFlags.NEW_CONTACT_EXTRACTOR && QualityFlags.NEW_ADDRESS_EXTRACTOR) {
-            ActionCardExtractorV2.extractCardsFromText(
-                photoId = photoId,
-                rawOcrText = rawOcrText,
-                photoTitle = photoTitle,
-                ocrLines = lines
-            )
-        } else {
-            LegacyActionCardExtractor.extractCardsFromText(
-                photoId = photoId,
-                rawOcrText = rawOcrText,
-                photoTitle = photoTitle
-            )
-        }
+        return ActionCardExtractorV2.extractCardsFromText(
+            photoId = photoId,
+            rawOcrText = rawOcrText,
+            ocrLines = lines
+        )
     }
 
     private fun loadDecryptedBitmap(context: Context, filePath: String): Bitmap? {

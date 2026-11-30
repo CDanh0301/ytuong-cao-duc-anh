@@ -7,34 +7,77 @@ import coil.decode.ImageSource
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
 import coil.fetch.SourceResult
+import coil.key.Keyer
 import coil.request.Options
 import okio.buffer
 import okio.source
 import java.io.File
 
+enum class ImageDisplayTier {
+    THUMBNAIL,
+    FULL
+}
+
+data class VaultImageRequest(
+    val file: File,
+    val tier: ImageDisplayTier
+)
+
+class VaultImageRequestKeyer : Keyer<VaultImageRequest> {
+    override fun key(data: VaultImageRequest, options: Options): String {
+        val prefix = if (data.tier == ImageDisplayTier.THUMBNAIL) "thumb" else "full"
+        return "$prefix:${data.file.absolutePath}"
+    }
+}
+
 /**
  * Custom Coil Fetcher that seamlessly decodes on-device encrypted photos (AES-256-GCM) in memory.
- * Ensures images in internal app storage remain 100% encrypted on disk while rendering smoothly in Compose.
+ * For [ImageDisplayTier.THUMBNAIL], resolves and decrypts the compact encrypted thumbnail
+ * from [VaultThumbnailStore] instead of the multi-megabyte full-resolution file.
  */
 class EncryptedPhotoFetcher(
     private val file: File,
-    private val options: Options
+    private val options: Options,
+    private val preferThumbnail: Boolean = false,
+    private val thumbnailStore: VaultThumbnailStore? = null
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult {
-        val decryptedStream = LocalCryptoManager.openDecryptedInputStream(file)
+        val targetFile = if (preferThumbnail && thumbnailStore != null) {
+            thumbnailStore.getOrCreateThumbnailFile(file)
+        } else {
+            file
+        }
+        val decryptedStream = LocalCryptoManager.openDecryptedInputStream(targetFile)
         val bufferedSource = decryptedStream.source().buffer()
         val mimeType = when {
-            file.name.contains(".png", ignoreCase = true) -> "image/png"
-            file.name.contains(".webp", ignoreCase = true) -> "image/webp"
+            targetFile.name.endsWith(".thumb", ignoreCase = true) -> "image/jpeg"
+            targetFile.name.contains(".png", ignoreCase = true) -> "image/png"
+            targetFile.name.contains(".webp", ignoreCase = true) -> "image/webp"
             else -> "image/jpeg"
         }
 
         return SourceResult(
             source = ImageSource(source = bufferedSource, context = options.context),
             mimeType = mimeType,
-            dataSource = DataSource.MEMORY
+            dataSource = DataSource.DISK
         )
+    }
+
+    class VaultRequestFactory(
+        private val thumbnailStore: VaultThumbnailStore
+    ) : Fetcher.Factory<VaultImageRequest> {
+        override fun create(data: VaultImageRequest, options: Options, imageLoader: ImageLoader): Fetcher? {
+            if (LocalCryptoManager.isEncrypted(data.file)) {
+                return EncryptedPhotoFetcher(
+                    file = data.file,
+                    options = options,
+                    preferThumbnail = data.tier == ImageDisplayTier.THUMBNAIL,
+                    thumbnailStore = thumbnailStore
+                )
+            }
+            return null
+        }
     }
 
     class FileFactory : Fetcher.Factory<File> {

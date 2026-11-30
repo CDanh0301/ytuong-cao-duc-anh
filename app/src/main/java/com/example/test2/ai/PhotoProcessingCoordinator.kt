@@ -9,7 +9,6 @@ import com.example.test2.data.local.dao.VectorDao
 import com.example.test2.data.local.prefs.CloudAiPrefsDataSource
 import com.example.test2.data.remote.GeminiApiService
 import com.example.test2.data.remote.GeminiApiServiceImpl
-import com.example.test2.database.AppDatabaseHelper
 import com.example.test2.shared.models.DefaultCategories
 import com.example.test2.database.ProcessedScreenshotRecord
 import com.example.test2.database.QueueStatus
@@ -34,13 +33,6 @@ class PhotoProcessingCoordinator(
     private val geminiApiService: GeminiApiService = GeminiApiServiceImpl(context),
     private val cloudAiPrefs: CloudAiPrefsDataSource = CloudAiPrefsDataSource(context)
 ) {
-    @Deprecated("Use constructor with DAO interfaces and GeminiApiService")
-    constructor(
-        context: Context,
-        repository: IPhotoRepository,
-        dbHelper: AppDatabaseHelper
-    ) : this(context, repository, dbHelper, dbHelper, dbHelper, dbHelper)
-
     /**
      * Re-verifies a cached photo's category against newly added custom categories
      * to prevent photos from remaining trapped in default categories.

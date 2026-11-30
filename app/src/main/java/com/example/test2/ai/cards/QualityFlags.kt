@@ -27,11 +27,6 @@ object QualityFlags {
     var INSTANT_EXTRACTION: Boolean = true
 
     /**
-     * Controls whether UI observes action cards reactively via Flow.
-     */
-    var REACTIVE_CARDS_UI: Boolean = true
-
-    /**
      * Controls whether opening an image with legacy extractor version triggers clean background re-extraction.
      */
     var REEXTRACT_ON_OPEN: Boolean = true
@@ -40,11 +35,6 @@ object QualityFlags {
      * Controls fail-closed privacy gate: blocks identity docs, OTPs, and credit card numbers from cloud API.
      */
     var CLOUD_PRIVACY_GATE: Boolean = true
-
-    /**
-     * Optional extended PII scrubbing (masks names/addresses before cloud transmission). Default false.
-     */
-    var PII_SCRUBBER_PLUS: Boolean = false
 
     /**
      * Controls WorkManager hardening (foreground info, batch limits, cancellation checks).

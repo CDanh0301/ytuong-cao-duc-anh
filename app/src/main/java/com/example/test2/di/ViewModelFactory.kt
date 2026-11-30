@@ -49,6 +49,7 @@ class AppViewModelFactory(
                 vaultState = container.vaultStateStore,
                 orchestrator = container.syncOrchestrator,
                 deletePhotoUseCase = container.deletePhotoUseCase,
+                batchEditPhotosUseCase = container.batchEditPhotosUseCase,
                 toggleFavoriteUseCase = container.toggleFavoriteUseCase,
                 importPhotosUseCase = container.importPhotosUseCase,
                 searchPhotosUseCase = container.searchPhotosUseCase,
@@ -56,7 +57,6 @@ class AppViewModelFactory(
                 scanSinglePhotoUseCase = container.scanSinglePhotoUseCase,
                 actionCardsUseCase = container.actionCardsUseCase,
                 toggleUserTierUseCase = container.toggleUserTierUseCase,
-                cloudAiConfigUseCase = container.cloudAiConfigUseCase,
                 metadataSync = container.metadataSyncPort
             )
             VaultViewModel::class.java -> VaultViewModel(

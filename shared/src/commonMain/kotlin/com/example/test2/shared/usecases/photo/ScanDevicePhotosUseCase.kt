@@ -3,28 +3,30 @@ package com.example.test2.shared.usecases.photo
 import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.DeviceScanOutput
 import com.example.test2.shared.usecases.MediaScannerPort
+import com.example.test2.shared.usecases.PhotoStorageCleanerPort
 import com.example.test2.shared.usecases.QueueSyncPort
 import com.example.test2.shared.usecases.VaultPort
 import kotlinx.coroutines.delay
 
 /**
  * Use case for scanning device MediaStore screenshots, auto-vaulting eligible items when
- * Privacy Vault is enabled, and synchronizing with [IPhotoRepository].
+ * Privacy Vault is enabled, purging externally deleted records, and synchronizing with [IPhotoRepository].
  */
 class ScanDevicePhotosUseCase(
     private val mediaScanner: MediaScannerPort,
     private val repository: IPhotoRepository,
     private val vaultPort: VaultPort,
-    private val queueSyncPort: QueueSyncPort
+    private val queueSyncPort: QueueSyncPort,
+    private val storageCleaner: PhotoStorageCleanerPort? = null
 ) {
     suspend operator fun invoke(): DeviceScanOutput {
         repository.awaitInitialLoad()
         val scanResult = mediaScanner.scanDeviceImages()
-        if (scanResult.photos.isEmpty() && scanResult.folders.isEmpty()) {
+        if (!scanResult.scanSucceeded) {
             return scanResult
         }
 
-        val processedPhotos = if (vaultPort.isVaultEnabled() && vaultPort.hasAllFilesAccess()) {
+        val processedPhotos = if (scanResult.photos.isNotEmpty() && vaultPort.isVaultEnabled() && vaultPort.hasAllFilesAccess()) {
             vaultPort.beginInternalEviction()
             try {
                 scanResult.photos.map { photo ->
@@ -67,7 +69,10 @@ class ScanDevicePhotosUseCase(
             scanResult.photos
         }
 
-        repository.syncDevicePhotos(processedPhotos, scanResult.folders)
+        val removedPhotos = repository.syncDevicePhotos(processedPhotos, scanResult.folders)
+        for (removed in removedPhotos) {
+            storageCleaner?.purgePhotoData(removed.id)
+        }
         return scanResult.copy(photos = processedPhotos)
     }
 }

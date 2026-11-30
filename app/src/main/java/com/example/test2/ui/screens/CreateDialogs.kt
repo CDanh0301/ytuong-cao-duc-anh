@@ -56,7 +56,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,13 +70,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.test2.shared.models.Category
-import com.example.test2.shared.models.Folder
+import com.example.test2.storage.ImageDisplayTier
 import com.example.test2.ui.RetroactiveCategoryPrompt
+import com.example.test2.ui.components.rememberPhotoImageRequest
 import com.example.test2.ui.theme.AppColors
 import com.example.test2.ui.theme.IconsHelper
-import java.io.File
 import kotlin.math.abs
 
 val PRESET_COLORS = listOf(
@@ -164,45 +162,6 @@ fun SheetGrabber() {
                 .background(AppColors.BorderSand)
         )
     }
-}
-
-@Composable
-fun CreateFolderDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (name: String, colorHex: String, iconName: String) -> Unit
-) {
-    EntityEditorDialog(
-        dialogTitle = "Tạo thư mục mới",
-        fieldLabel = "Tên thư mục",
-        placeholder = "Ví dụ: Du lịch hè, Hóa đơn...",
-        initialName = "",
-        initialColorHex = PRESET_COLORS.first(),
-        initialIconName = "folder",
-        icons = IconsHelper.FOLDER_ICONS,
-        confirmLabel = "Tạo thư mục",
-        onDismiss = onDismiss,
-        onConfirm = onConfirm
-    )
-}
-
-@Composable
-fun RenameFolderDialog(
-    folder: Folder,
-    onDismiss: () -> Unit,
-    onConfirm: (newName: String, colorHex: String, iconName: String) -> Unit
-) {
-    EntityEditorDialog(
-        dialogTitle = "Chỉnh sửa thư mục",
-        fieldLabel = "Tên thư mục",
-        placeholder = "",
-        initialName = folder.name,
-        initialColorHex = folder.colorHex,
-        initialIconName = folder.iconName,
-        icons = IconsHelper.FOLDER_ICONS,
-        confirmLabel = "Lưu",
-        onDismiss = onDismiss,
-        onConfirm = onConfirm
-    )
 }
 
 @Composable
@@ -610,7 +569,6 @@ fun RetroactiveCategoryDialog(
 ) {
     val catColor = parseHexColor(prompt.category.colorHex)
     val catIcon = IconsHelper.getIconByName(prompt.category.iconName)
-    val context = LocalContext.current
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -701,11 +659,7 @@ fun RetroactiveCategoryDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         for (photo in prompt.previewPhotos) {
-                            val imageSource = if (photo.filePath.startsWith("content://")) {
-                                android.net.Uri.parse(photo.filePath)
-                            } else {
-                                File(photo.filePath)
-                            }
+                            val imageRequest = rememberPhotoImageRequest(photo = photo, tier = ImageDisplayTier.THUMBNAIL)
                             Box(
                                 modifier = Modifier
                                     .size(64.dp)
@@ -713,10 +667,7 @@ fun RetroactiveCategoryDialog(
                                     .background(AppColors.WarmSand)
                             ) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(imageSource)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = imageRequest,
                                     contentDescription = photo.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

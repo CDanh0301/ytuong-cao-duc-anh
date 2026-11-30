@@ -19,7 +19,6 @@ object ScreenshotNotificationHelper {
     const val NOTIFICATION_AGING_ID = 1002
 
     const val EXTRA_PHOTO_ID = "extra_photo_id"
-    const val EXTRA_ACTION_SCHEDULE = "extra_action_schedule"
     const val EXTRA_TAB = "extra_tab"
     const val EXTRA_OPEN_HOUSEKEEPING = "extra_open_housekeeping"
 
@@ -217,7 +216,6 @@ object ScreenshotNotificationHelper {
         }
     }
 
-    const val CHANNEL_PROCESSING_ID = "screenshot_processing_channel"
     const val NOTIFICATION_PROCESSING_ID = 1003
 
     fun getProcessingNotification(context: Context): android.app.Notification {

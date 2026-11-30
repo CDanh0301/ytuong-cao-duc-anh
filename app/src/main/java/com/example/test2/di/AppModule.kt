@@ -17,7 +17,6 @@ import com.example.test2.data.remote.GeminiApiServiceImpl
 import com.example.test2.data.repository.AndroidActionCardAdapter
 import com.example.test2.data.repository.AndroidAgingMonitorAdapter
 import com.example.test2.data.repository.AndroidBackgroundSyncAdapter
-import com.example.test2.data.repository.AndroidCloudAiConfigAdapter
 import com.example.test2.data.repository.AndroidDeviceSecurityAdapter
 import com.example.test2.data.repository.AndroidFilePersistenceDataSource
 import com.example.test2.data.repository.AndroidFtsIndexAdapter
@@ -54,6 +53,7 @@ import com.example.test2.shared.usecases.category.RetroactiveCategoryUseCase
 import com.example.test2.shared.usecases.housekeeping.AgingCleanupUseCase
 import com.example.test2.shared.usecases.housekeeping.MarkReminderCreatedUseCase
 import com.example.test2.shared.usecases.photo.ActionCardsUseCase
+import com.example.test2.shared.usecases.photo.BatchEditPhotosUseCase
 import com.example.test2.shared.usecases.photo.DeletePhotoUseCase
 import com.example.test2.shared.usecases.photo.ImportPhotosUseCase
 import com.example.test2.shared.usecases.photo.ScanDevicePhotosUseCase
@@ -62,7 +62,6 @@ import com.example.test2.shared.usecases.photo.ToggleFavoriteUseCase
 import com.example.test2.shared.usecases.photo.UpdatePhotoDetailsUseCase
 import com.example.test2.shared.usecases.photo.VaultPhotoUseCase
 import com.example.test2.shared.usecases.search.SearchPhotosUseCase
-import com.example.test2.shared.usecases.settings.CloudAiConfigUseCase
 import com.example.test2.shared.usecases.settings.ToggleUserTierUseCase
 import com.example.test2.storage.AndroidFilePersistenceDriver
 import com.example.test2.storage.AndroidPhotoStorage
@@ -119,7 +118,7 @@ class AppContainer(
     private val vaultPort = AndroidVaultPortAdapter(vaultManager)
     private val queueSyncPort = AndroidQueueSyncAdapter(queueDao)
     private val mediaScannerPort = AndroidMediaScannerAdapter(mediaScanner)
-    private val storageCleanerPort = AndroidPhotoStorageCleanerAdapter(storage, queueDao)
+    private val storageCleanerPort = AndroidPhotoStorageCleanerAdapter(storage, queueDao, vaultManager)
     private val semanticSearchPort = AndroidSemanticSearchAdapter(searchCoordinator)
     private val retroCategorizerPort = AndroidRetroactiveCategorizerAdapter(
         context = application,
@@ -136,16 +135,16 @@ class AppContainer(
     private val photoProcessingPort = AndroidPhotoProcessingAdapter(processingCoordinator)
     val widgetPort: WidgetPort = AndroidWidgetAdapter(application)
     val deviceSecurityPort: DeviceSecurityPort = AndroidDeviceSecurityAdapter(application)
-    private val cloudAiConfigPort = AndroidCloudAiConfigAdapter(cloudAiPrefs)
     val backgroundSyncPort: BackgroundSyncPort = AndroidBackgroundSyncAdapter(application, queueDao)
     val metadataSyncPort: MetadataSyncPort = AndroidMetadataSyncAdapter
     val mediaObserverFactory: (() -> Unit) -> MediaObserverPort = { onChanged ->
         AndroidMediaObserverAdapter(application, vaultManager, onChanged)
     }
 
-    val scanDevicePhotosUseCase = ScanDevicePhotosUseCase(mediaScannerPort, repository, vaultPort, queueSyncPort)
+    val scanDevicePhotosUseCase = ScanDevicePhotosUseCase(mediaScannerPort, repository, vaultPort, queueSyncPort, storageCleanerPort)
     val vaultPhotoUseCase = VaultPhotoUseCase(vaultPort, queueSyncPort, repository)
     val deletePhotoUseCase = DeletePhotoUseCase(repository, storageCleanerPort)
+    val batchEditPhotosUseCase = BatchEditPhotosUseCase(repository, ftsIndexPort, queueSyncPort)
     val toggleFavoriteUseCase = ToggleFavoriteUseCase(repository)
     val importPhotosUseCase = ImportPhotosUseCase(repository, photoImportPort, queueSyncPort)
     val updatePhotoDetailsUseCase = UpdatePhotoDetailsUseCase(repository, ftsIndexPort, queueSyncPort)
@@ -156,10 +155,9 @@ class AppContainer(
     val retroactiveCategoryUseCase = RetroactiveCategoryUseCase(retroCategorizerPort, semanticSearchPort, ftsIndexPort, repository, queueSyncPort)
     val deleteCategoryUseCase = DeleteCategoryUseCase(repository, semanticSearchPort, queueSyncPort)
     val searchPhotosUseCase = SearchPhotosUseCase(semanticSearchPort, repository)
-    val agingCleanupUseCase = AgingCleanupUseCase(repository, storageCleanerPort, agingMonitorPort)
+    val agingCleanupUseCase = AgingCleanupUseCase(repository, storageCleanerPort, agingMonitorPort, deletePhotoUseCase)
     val markReminderCreatedUseCase = MarkReminderCreatedUseCase(repository)
     val toggleUserTierUseCase = ToggleUserTierUseCase(repository, widgetPort)
-    val cloudAiConfigUseCase = CloudAiConfigUseCase(cloudAiConfigPort)
 
     val navigationState = MainNavigationState(hasStoragePermissionInitial)
     val vaultStateStore = VaultStateStore(vaultManager)

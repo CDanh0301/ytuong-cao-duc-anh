@@ -1,13 +1,18 @@
 package com.example.test2.storage
 
+import android.app.RecoverableSecurityException
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.example.test2.shared.repository.PersistenceDriver
+import com.example.test2.shared.usecases.MediaStoreDeleteResult
 import com.example.test2.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.InputStream
 import java.util.UUID
 
 /**
@@ -65,6 +70,7 @@ class AndroidFilePersistenceDriver(private val context: Context) : PersistenceDr
  * Encrypts all imported images with AES-256-GCM directly when written to app storage.
  */
 class AndroidPhotoStorage(private val context: Context) {
+    private val thumbnailStore by lazy { VaultThumbnailStore(context.applicationContext) }
     private val photosDir: File
         get() {
             val dir = File(context.filesDir, "photos")
@@ -85,6 +91,12 @@ class AndroidPhotoStorage(private val context: Context) {
                 LocalCryptoManager.encryptStreamToFile(input, targetFile)
             } ?: return@withContext null
 
+            try {
+                thumbnailStore.generateThumbnailFromEncryptedFile(targetFile)
+            } catch (e: Exception) {
+                AppLogger.w("AndroidPhotoStorage", "Thumbnail pre-generation skipped for $uniqueName", e)
+            }
+
             StoredImageResult(
                 fileName = uniqueName,
                 filePath = targetFile.absolutePath,
@@ -96,12 +108,9 @@ class AndroidPhotoStorage(private val context: Context) {
         }
     }
 
-    fun openDecryptedStream(filePath: String): InputStream {
-        return LocalCryptoManager.openDecryptedInputStream(File(filePath))
-    }
-
     suspend fun deletePhysicalFile(filePath: String): Boolean = withContext(Dispatchers.IO) {
         try {
+            thumbnailStore.deleteThumbnailFor(filePath)
             val file = File(filePath)
             if (file.exists()) {
                 file.delete()
@@ -111,6 +120,124 @@ class AndroidPhotoStorage(private val context: Context) {
         } catch (e: Exception) {
             AppLogger.w("AndroidPhotoStorage", "Failed to delete physical file: $filePath", e)
             false
+        }
+    }
+
+    suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean = withContext(Dispatchers.IO) {
+        if (uriStrings.isEmpty()) return@withContext false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext false
+        if (Environment.isExternalStorageManager()) return@withContext false
+        uriStrings.any { uriStr ->
+            try {
+                existsInMediaStore(Uri.parse(uriStr))
+            } catch (e: Exception) {
+                AppLogger.w("AndroidPhotoStorage", "Failed checking URI existence: $uriStr", e)
+                false
+            }
+        }
+    }
+
+    suspend fun deleteMediaStoreItems(uriStrings: List<String>): MediaStoreDeleteResult = withContext(Dispatchers.IO) {
+        if (uriStrings.isEmpty()) return@withContext MediaStoreDeleteResult()
+
+        val deletedUris = mutableListOf<String>()
+        val missingUris = mutableListOf<String>()
+        val consentRequiredUris = mutableListOf<String>()
+        val failedUris = mutableListOf<String>()
+
+        val requiresScopedConsentOnRPlus =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+
+        for (uriStr in uriStrings.distinct()) {
+            try {
+                val uri = Uri.parse(uriStr)
+                val lookup = queryMediaStoreEntry(uri)
+                if (!lookup.exists) {
+                    missingUris.add(uriStr)
+                    continue
+                }
+
+                if (requiresScopedConsentOnRPlus) {
+                    consentRequiredUris.add(uriStr)
+                    continue
+                }
+
+                var deleted = false
+                var deletedRows = 0
+                try {
+                    deletedRows = context.contentResolver.delete(uri, null, null)
+                    if (deletedRows > 0) {
+                        deleted = true
+                    }
+                } catch (e: SecurityException) {
+                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                        consentRequiredUris.add(uriStr)
+                        continue
+                    }
+                    AppLogger.w("AndroidPhotoStorage", "contentResolver.delete denied for $uriStr", e)
+                }
+
+                val physicalPath = lookup.physicalPath
+                if (!deleted && !physicalPath.isNullOrBlank()) {
+                    val file = File(physicalPath)
+                    if (!file.exists() || file.delete()) {
+                        deleted = true
+                        if (deletedRows <= 0) {
+                            try {
+                                MediaScannerConnection.scanFile(context, arrayOf(physicalPath), null) { _, _ -> }
+                            } catch (e: Exception) {
+                                AppLogger.w("AndroidPhotoStorage", "MediaScannerConnection.scanFile failed for $physicalPath", e)
+                            }
+                        }
+                    }
+                }
+
+                if (deleted) {
+                    deletedUris.add(uriStr)
+                } else {
+                    failedUris.add(uriStr)
+                }
+            } catch (e: Exception) {
+                AppLogger.w("AndroidPhotoStorage", "Failed deleting MediaStore URI $uriStr", e)
+                failedUris.add(uriStr)
+            }
+        }
+
+        if (deletedUris.isNotEmpty()) {
+            try {
+                context.contentResolver.notifyChange(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null)
+            } catch (e: Exception) {
+                AppLogger.w("AndroidPhotoStorage", "notifyChange failed after MediaStore delete", e)
+            }
+        }
+
+        MediaStoreDeleteResult(
+            deletedUris = deletedUris,
+            missingUris = missingUris,
+            consentRequiredUris = consentRequiredUris,
+            failedUris = failedUris
+        )
+    }
+
+    private data class MediaEntryLookup(val exists: Boolean, val physicalPath: String?)
+
+    private fun existsInMediaStore(uri: Uri): Boolean = queryMediaStoreEntry(uri).exists
+
+    private fun queryMediaStoreEntry(uri: Uri): MediaEntryLookup {
+        val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATA)
+        return try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    MediaEntryLookup(exists = false, physicalPath = null)
+                } else {
+                    val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                    val path = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    MediaEntryLookup(exists = true, physicalPath = path)
+                }
+            } ?: MediaEntryLookup(exists = false, physicalPath = null)
+        } catch (e: Exception) {
+            AppLogger.w("AndroidPhotoStorage", "Query failed for URI $uri", e)
+            MediaEntryLookup(exists = false, physicalPath = null)
         }
     }
 }

@@ -43,33 +43,6 @@ class ActionCardDaoImpl(
         }
     }
 
-    override fun saveActionCards(cards: List<ActionCard>) {
-        if (cards.isEmpty()) return
-        try {
-            val db = dbProvider.writableDatabase
-            db.beginTransaction()
-            try {
-                for (card in cards) {
-                    val values = ContentValues().apply {
-                        put("id", card.id)
-                        put("photo_id", card.photoId)
-                        put("type", card.type.name)
-                        put("title", card.title)
-                        put("subtitle", card.subtitle)
-                        put("payload_json", card.payloadJson)
-                        put("created_at", if (card.createdAt > 0L) card.createdAt else System.currentTimeMillis())
-                    }
-                    db.insertWithOnConflict(TABLE_ACTION_CARDS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
-        } catch (e: Exception) {
-            logError("Failed to save action cards", e)
-        }
-    }
-
     override fun getActionCardsForPhoto(photoId: String): List<ActionCard> {
         val result = mutableListOf<ActionCard>()
         try {

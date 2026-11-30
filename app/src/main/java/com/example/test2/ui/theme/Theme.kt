@@ -33,8 +33,6 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun Test2Theme(
-    darkTheme: Boolean = false,
-    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(

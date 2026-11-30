@@ -8,7 +8,6 @@ import com.example.test2.data.local.prefs.CloudAiPrefsDataSource
 import com.example.test2.data.local.prefs.VectorPrefsDataSource
 import com.example.test2.data.remote.GeminiApiService
 import com.example.test2.data.remote.GeminiApiServiceImpl
-import com.example.test2.database.AppDatabaseHelper
 import com.example.test2.services.CloudUpgradeWorker
 import com.example.test2.shared.repository.IPhotoRepository
 import kotlinx.coroutines.Dispatchers
@@ -34,12 +33,6 @@ class SemanticSearchCoordinator(
     private val cloudAiPrefs: CloudAiPrefsDataSource = CloudAiPrefsDataSource(context),
     private val vectorPrefs: VectorPrefsDataSource = VectorPrefsDataSource(context)
 ) {
-    @Deprecated("Use constructor with DAO interfaces and GeminiApiService")
-    constructor(
-        context: Context,
-        repository: IPhotoRepository,
-        dbHelper: AppDatabaseHelper
-    ) : this(context, repository, dbHelper, dbHelper)
     // Phase 3: In-memory cache for query neural embeddings to prevent redundant network calls
     private val queryEmbeddingCache = ConcurrentHashMap<String, FloatArray>()
 

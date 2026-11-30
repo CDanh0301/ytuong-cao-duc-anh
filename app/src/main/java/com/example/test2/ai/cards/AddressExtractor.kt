@@ -245,14 +245,6 @@ object AddressExtractor {
         }
     }
 
-    fun extractAddress(
-        rawOcrText: String,
-        ocrLines: List<OcrLine>? = null
-    ): ExtractedAddress? {
-        val addresses = extractAddresses(rawOcrText, ocrLines)
-        return addresses.maxByOrNull { scoreAddress(it.fullAddress) }
-    }
-
     private fun areAddressesOverlapping(addr1: String, addr2: String): Boolean {
         val norm1 = VietnameseUtils.removeDiacritics(addr1.lowercase(Locale.getDefault())).trim()
         val norm2 = VietnameseUtils.removeDiacritics(addr2.lowercase(Locale.getDefault())).trim()

@@ -92,12 +92,20 @@ data class UserAccountTier(
     val aiScansUsedThisMonth: Int = 0,
     val aiScansQuota: Int = 50,
     val lastQuotaResetMillis: Long = 0L
-)
+) {
+    /** True when the user has Pro or the app is in the temporary unlimited early-access phase. */
+    val isQuotaUnlimited: Boolean
+        get() = isPro || IS_EARLY_ACCESS_UNLIMITED
+
+    companion object {
+        /** Temporarily removes the monthly AI scan cap during the initial launch phase. */
+        const val IS_EARLY_ACCESS_UNLIMITED = true
+    }
+}
 
 @Serializable
 data class AgingSettings(
     val retentionDays: Int = DEFAULT_RETENTION_DAYS,
-    val autoArchiveProcessed: Boolean = false,
     val categoryRetentionDays: Map<String, Int> = emptyMap()
 ) {
     fun effectiveDefaultRetentionDays(isPro: Boolean): Int =
