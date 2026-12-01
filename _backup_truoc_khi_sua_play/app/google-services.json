@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "17937508360",
+    "project_id": "screenshotmanager-4ebce",
+    "storage_bucket": "screenshotmanager-4ebce.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:17937508360:android:b1dbb846fa03e4e06a49bd",
+        "android_client_info": {
+          "package_name": "com.example.test2"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCrG1xi0YvhQF1TdLmnK7ARu8ebhecXlzc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

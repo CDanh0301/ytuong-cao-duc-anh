@@ -59,7 +59,7 @@ import com.example.test2.ui.ActionCardIntentHelper
 import com.example.test2.ui.AppTab
 import com.example.test2.ui.PhotoAppViewModel
 import com.example.test2.ui.SystemBridgeHelper
-import com.example.test2.ui.screens.AllFilesAccessDialog
+import com.example.test2.ui.screens.MediaManagementDialog
 import com.example.test2.ui.screens.AppLockScreen
 import com.example.test2.ui.screens.BatchCategoryPickerDialog
 import com.example.test2.ui.screens.CategoriesScreen
@@ -150,6 +150,12 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                val vaultOriginalRemovalLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    vaultViewModel.onOriginalRemovalResult(result.resultCode == Activity.RESULT_OK)
+                }
+
                 LaunchedEffect(vaultViewModel) {
                     vaultViewModel.events.collect { event ->
                         when (event) {
@@ -159,8 +165,19 @@ class MainActivity : FragmentActivity() {
                                     onSuccess = { vaultViewModel.unlockApp() }
                                 )
                             }
-                            VaultUiEvent.OpenAllFilesSettings -> {
-                                SystemBridgeHelper.openManageAllFilesSettings(this@MainActivity)
+                            VaultUiEvent.OpenMediaManagementSettings -> {
+                                SystemBridgeHelper.openMediaManagementSettings(this@MainActivity)
+                            }
+                            is VaultUiEvent.RequestOriginalRemoval -> {
+                                val sender = SystemBridgeHelper.buildMediaStoreDeleteIntentSender(
+                                    activity = this@MainActivity,
+                                    uriStrings = event.uriStrings
+                                )
+                                if (sender != null) {
+                                    vaultOriginalRemovalLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                } else {
+                                    vaultViewModel.onOriginalRemovalResult(false)
+                                }
                             }
                             VaultUiEvent.OpenDeviceLockSettings -> {
                                 SystemBridgeHelper.openDeviceLockSettings(this@MainActivity)
@@ -202,6 +219,7 @@ class MainActivity : FragmentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
+                                vaultViewModel.onAppForegroundChanged(true)
                                 if (viewModel.hasStoragePermission.value) {
                                     viewModel.onResumeScan()
                                     viewModel.ensureVectorsIndexed()
@@ -209,6 +227,9 @@ class MainActivity : FragmentActivity() {
                                 housekeepingViewModel.refreshAgingScreenshots(
                                     runDailyCatchUp = viewModel.hasStoragePermission.value
                                 )
+                            }
+                            Lifecycle.Event.ON_PAUSE -> {
+                                vaultViewModel.onAppForegroundChanged(false)
                             }
                             Lifecycle.Event.ON_STOP -> {
                                 if (vaultViewModel.uiState.value.isVaultEnabled) {
@@ -575,10 +596,10 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
-                if (vaultState.showAllFilesAccessDialog) {
-                    AllFilesAccessDialog(
-                        onOpenSettings = { vaultViewModel.openAllFilesSettings() },
-                        onDismiss = { vaultViewModel.cancelAllFilesAccessDialog() }
+                if (vaultState.showMediaManagementDialog) {
+                    MediaManagementDialog(
+                        onOpenSettings = { vaultViewModel.openMediaManagementSettings() },
+                        onDismiss = { vaultViewModel.skipMediaManagement() }
                     )
                 }
 

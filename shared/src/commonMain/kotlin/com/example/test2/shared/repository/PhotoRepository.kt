@@ -11,6 +11,7 @@ import com.example.test2.shared.models.PhotoComparators
 import com.example.test2.shared.models.PhotoFilter
 import com.example.test2.shared.models.SortOption
 import com.example.test2.shared.models.UserAccountTier
+import com.example.test2.shared.usecases.RuntimeConfigPort
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +58,8 @@ class PhotoRepository(
     private val persistenceDriver: PersistenceDriver = InMemoryPersistenceDriver(),
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     private val onError: (String, Throwable) -> Unit = { _, _ -> },
-    private val isEarlyAccessUnlimited: Boolean = UserAccountTier.IS_EARLY_ACCESS_UNLIMITED
+    private val isEarlyAccessUnlimited: Boolean = UserAccountTier.IS_EARLY_ACCESS_UNLIMITED,
+    private val runtimeConfigPort: RuntimeConfigPort? = null
 ) : IPhotoRepository {
     companion object {
         /**
@@ -84,8 +86,33 @@ class PhotoRepository(
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
     override val categories: StateFlow<List<Category>> = _categories.asStateFlow()
 
-    private val _accountTier = MutableStateFlow(UserAccountTier())
+    private val _accountTier = MutableStateFlow(
+        UserAccountTier(
+            aiScansQuota = runtimeConfigPort?.tierConfig?.value?.freeAiScansQuota ?: 50,
+            isEarlyAccessUnlimited = runtimeConfigPort?.tierConfig?.value?.earlyAccessUnlimited
+                ?: isEarlyAccessUnlimited
+        )
+    )
     override val accountTier: StateFlow<UserAccountTier> = _accountTier.asStateFlow()
+
+    init {
+        if (runtimeConfigPort != null) {
+            scope.launch {
+                runtimeConfigPort.tierConfig.collect { cfg ->
+                    val current = _accountTier.value
+                    val updatedQuota = cfg.freeAiScansQuota.coerceAtLeast(1)
+                    if (current.aiScansQuota != updatedQuota ||
+                        current.isEarlyAccessUnlimited != cfg.earlyAccessUnlimited
+                    ) {
+                        _accountTier.value = current.copy(
+                            aiScansQuota = updatedQuota,
+                            isEarlyAccessUnlimited = cfg.earlyAccessUnlimited
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private val _agingSettings = MutableStateFlow(AgingSettings())
     override val agingSettings: StateFlow<AgingSettings> = _agingSettings.asStateFlow()
@@ -196,7 +223,15 @@ class PhotoRepository(
                         }
                     }
                     _categories.value = loadedCategories
-                    _accountTier.value = appData.accountTier
+                    val runtimeTier = runtimeConfigPort?.tierConfig?.value
+                    _accountTier.value = if (runtimeTier != null) {
+                        appData.accountTier.copy(
+                            aiScansQuota = runtimeTier.freeAiScansQuota.coerceAtLeast(1),
+                            isEarlyAccessUnlimited = runtimeTier.earlyAccessUnlimited
+                        )
+                    } else {
+                        appData.accountTier.copy(isEarlyAccessUnlimited = isEarlyAccessUnlimited)
+                    }
                     _agingSettings.value = appData.agingSettings
                     if (didMigrateCategoryVisuals) {
                         persistData()
@@ -240,7 +275,12 @@ class PhotoRepository(
         _folders.value = defaultFoldersList()
         _categories.value = defaultCategoriesList()
         _photos.value = emptyList()
-        _accountTier.value = UserAccountTier(lastQuotaResetMillis = nowMillis)
+        val runtimeTier = runtimeConfigPort?.tierConfig?.value
+        _accountTier.value = UserAccountTier(
+            aiScansQuota = runtimeTier?.freeAiScansQuota?.coerceAtLeast(1) ?: 50,
+            lastQuotaResetMillis = nowMillis,
+            isEarlyAccessUnlimited = runtimeTier?.earlyAccessUnlimited ?: isEarlyAccessUnlimited
+        )
         _agingSettings.value = AgingSettings()
         persistData()
     }
@@ -351,12 +391,15 @@ class PhotoRepository(
         return Pair(year, m)
     }
 
+    private fun effectiveEarlyAccessUnlimited(): Boolean =
+        runtimeConfigPort?.tierConfig?.value?.earlyAccessUnlimited ?: isEarlyAccessUnlimited
+
     override fun canUseAiScan(nowMillis: Long): Boolean {
         if (nowMillis > 0L) {
             checkMonthlyQuotaReset(nowMillis)
         }
         val tier = _accountTier.value
-        return isEarlyAccessUnlimited || tier.isPro || tier.aiScansUsedThisMonth < tier.aiScansQuota
+        return effectiveEarlyAccessUnlimited() || tier.isPro || tier.aiScansUsedThisMonth < tier.aiScansQuota
     }
 
     override fun incrementQuotaUsage(nowMillis: Long): Boolean {
@@ -364,7 +407,7 @@ class PhotoRepository(
             checkMonthlyQuotaReset(nowMillis)
         }
         val tier = _accountTier.value
-        if (!isEarlyAccessUnlimited && !tier.isPro && tier.aiScansUsedThisMonth >= tier.aiScansQuota) {
+        if (!effectiveEarlyAccessUnlimited() && !tier.isPro && tier.aiScansUsedThisMonth >= tier.aiScansQuota) {
             return false
         }
         _accountTier.value = tier.copy(aiScansUsedThisMonth = tier.aiScansUsedThisMonth + 1)

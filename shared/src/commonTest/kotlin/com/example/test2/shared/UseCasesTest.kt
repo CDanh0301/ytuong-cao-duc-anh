@@ -73,7 +73,7 @@ class UseCasesTest {
 
         override fun isVaultEnabled(): Boolean = enabled
         override fun setVaultEnabled(enabled: Boolean) { this.enabled = enabled }
-        override fun hasAllFilesAccess(): Boolean = allFilesAccess
+        override fun hasVaultStorageAccess(): Boolean = allFilesAccess
         override fun shouldAutoVaultPhoto(photoId: String, dateAddedMillis: Long): Boolean =
             enabled && photoId !in exemptIds
         override fun beginInternalEviction() { evictionBeginCount++ }

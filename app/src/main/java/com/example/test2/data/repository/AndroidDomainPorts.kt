@@ -43,18 +43,28 @@ import com.example.test2.shared.usecases.PhotoStorageCleanerPort
 import com.example.test2.shared.usecases.QueueSyncPort
 import com.example.test2.shared.usecases.RestoredFileResult
 import com.example.test2.shared.usecases.RetroactiveCategorizerPort
+import com.example.test2.shared.usecases.RuntimeConfigPort
+import com.example.test2.shared.usecases.RuntimeTierConfig
 import com.example.test2.shared.usecases.SearchOutput
 import com.example.test2.shared.usecases.SemanticSearchPort
 import com.example.test2.shared.usecases.VaultPort
 import com.example.test2.shared.usecases.VaultedFileResult
 import com.example.test2.shared.usecases.WidgetPort
+import com.example.test2.config.RuntimeConfigProvider
 import com.example.test2.storage.AndroidPhotoStorage
 import com.example.test2.storage.DeviceMediaObserver
 import com.example.test2.storage.DeviceMediaScanner
 import com.example.test2.util.AppLogger
 import com.example.test2.widget.PhotoSearchWidgetProvider
 import com.example.test2.widget.PhotoSearchWidgetUpdater
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import org.json.JSONObject
 
 class AndroidMediaScannerAdapter(
@@ -76,7 +86,9 @@ class AndroidVaultPortAdapter(
 ) : VaultPort {
     override fun isVaultEnabled(): Boolean = vaultManager.isVaultEnabled()
     override fun setVaultEnabled(enabled: Boolean) = vaultManager.setVaultEnabled(enabled)
-    override fun hasAllFilesAccess(): Boolean = vaultManager.hasAllFilesAccess()
+    override fun hasVaultStorageAccess(): Boolean = vaultManager.hasVaultStorageAccess()
+    override fun isOriginalPendingRemoval(uriString: String): Boolean =
+        vaultManager.isOriginalPendingRemoval(uriString)
     override fun shouldAutoVaultPhoto(photoId: String, dateAddedMillis: Long): Boolean =
         vaultManager.shouldAutoVaultPhoto(photoId, dateAddedMillis)
     override fun beginInternalEviction() = vaultManager.beginInternalEviction()
@@ -416,4 +428,25 @@ class AndroidMediaObserverAdapter(
 object AndroidMetadataSyncAdapter : MetadataSyncPort {
     override fun markMetadataDirty() = PhotoApp.markMetadataDirty()
     override fun consumeMetadataDirty(): Boolean = PhotoApp.consumeMetadataDirty()
+}
+
+class AndroidRuntimeConfigAdapter(
+    provider: RuntimeConfigProvider,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+) : RuntimeConfigPort {
+    override val tierConfig: StateFlow<RuntimeTierConfig> = provider.configFlow
+        .map { cfg ->
+            RuntimeTierConfig(
+                earlyAccessUnlimited = cfg.earlyAccessUnlimited,
+                freeAiScansQuota = cfg.freeAiScansQuota
+            )
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = RuntimeTierConfig(
+                earlyAccessUnlimited = provider.currentConfig().earlyAccessUnlimited,
+                freeAiScansQuota = provider.currentConfig().freeAiScansQuota
+            )
+        )
 }

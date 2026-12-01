@@ -68,23 +68,28 @@ object SystemBridgeHelper {
         }
     }
 
-    fun openManageAllFilesSettings(activity: FragmentActivity) {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.fromParts("package", activity.packageName, null)
-                }
-            } catch (e: Exception) {
-                AppLogger.w("SystemBridgeHelper", "Falling back to generic all-files settings", e)
-                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-            }
+    /**
+     * Opens the "Media management" special access page (Android 12+). When granted, MediaStore
+     * delete requests for vaulted originals complete without a confirmation dialog.
+     */
+    fun openMediaManagementSettings(activity: FragmentActivity) {
+        val packageUri = Uri.fromParts("package", activity.packageName, null)
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).apply { data = packageUri }
         } else {
-            Intent(Settings.ACTION_SETTINGS)
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = packageUri }
         }
         try {
             activity.startActivity(intent)
         } catch (e: Exception) {
-            AppLogger.w("SystemBridgeHelper", "Failed to open all-files settings", e)
+            AppLogger.w("SystemBridgeHelper", "Failed to open media management settings", e)
+            try {
+                activity.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = packageUri }
+                )
+            } catch (inner: Exception) {
+                AppLogger.w("SystemBridgeHelper", "Failed to open app details settings", inner)
+            }
         }
     }
 

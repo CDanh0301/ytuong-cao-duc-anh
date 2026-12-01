@@ -120,7 +120,7 @@ class PhotoAppViewModel(
         }
 
         val pendingScope = vaultManager.getPendingVaultScope()
-        if (pendingScope != null && vaultManager.hasAllFilesAccess()) {
+        if (pendingScope != null && vaultManager.hasVaultStorageAccess()) {
             vaultManager.setPendingVaultScope(null)
             vaultCoordinator.activateVaultNow(pendingScope, viewModelScope)
         }

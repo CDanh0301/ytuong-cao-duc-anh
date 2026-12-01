@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
 import com.example.test2.shared.repository.PersistenceDriver
 import com.example.test2.shared.usecases.MediaStoreDeleteResult
@@ -126,7 +125,6 @@ class AndroidPhotoStorage(private val context: Context) {
     suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean = withContext(Dispatchers.IO) {
         if (uriStrings.isEmpty()) return@withContext false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext false
-        if (Environment.isExternalStorageManager()) return@withContext false
         uriStrings.any { uriStr ->
             try {
                 existsInMediaStore(Uri.parse(uriStr))
@@ -145,8 +143,7 @@ class AndroidPhotoStorage(private val context: Context) {
         val consentRequiredUris = mutableListOf<String>()
         val failedUris = mutableListOf<String>()
 
-        val requiresScopedConsentOnRPlus =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+        val requiresScopedConsentOnRPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
         for (uriStr in uriStrings.distinct()) {
             try {

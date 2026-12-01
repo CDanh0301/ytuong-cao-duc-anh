@@ -91,11 +91,12 @@ data class UserAccountTier(
     val isPro: Boolean = false,
     val aiScansUsedThisMonth: Int = 0,
     val aiScansQuota: Int = 50,
-    val lastQuotaResetMillis: Long = 0L
+    val lastQuotaResetMillis: Long = 0L,
+    val isEarlyAccessUnlimited: Boolean = IS_EARLY_ACCESS_UNLIMITED
 ) {
     /** True when the user has Pro or the app is in the temporary unlimited early-access phase. */
     val isQuotaUnlimited: Boolean
-        get() = isPro || IS_EARLY_ACCESS_UNLIMITED
+        get() = isPro || isEarlyAccessUnlimited
 
     companion object {
         /** Temporarily removes the monthly AI scan cap during the initial launch phase. */

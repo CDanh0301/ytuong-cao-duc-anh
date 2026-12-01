@@ -175,7 +175,7 @@ class PrivacyVaultSystemDiagnosticTest {
             Log.i(TAG, "3. PendingVaultScope persistence PASSED")
 
             // 4. Verify real SystemUI screenshot vaulting + eviction (owner = com.android.systemui)
-            assertTrue("Test requires MANAGE_EXTERNAL_STORAGE pre-granted", vaultManager.hasAllFilesAccess())
+            assertTrue("Test requires photo read permission pre-granted", vaultManager.hasVaultStorageAccess())
 
             val scanner = DeviceMediaScanner(context)
             val (sysUiPhoto, physicalPath) = captureSystemScreenshotAndWait(scanner)
@@ -199,10 +199,25 @@ class PrivacyVaultSystemDiagnosticTest {
             assertNotNull("Encrypted screenshot must decode to Bitmap cleanly", decodedBitmap)
             decodedBitmap?.recycle()
 
-            // Verify original external file AND MediaStore row are BOTH evicted
-            assertTrue("isOriginalEvicted must be true", vaultResult.isOriginalEvicted)
-            assertFalse("External screenshot file must be deleted from disk", File(physicalPath).exists())
+            // Without "All files access", a SystemUI-owned original cannot be deleted directly on
+            // Android 11+: it must be queued for the batched MediaStore delete request instead.
             assertFalse("isInternalEvicting must reset cleanly to false", VaultEvictionGuard.isInternalEvicting.get())
+            if (!vaultResult.isOriginalEvicted) {
+                assertTrue(
+                    "Non-evicted original must be queued for user-confirmed removal",
+                    vaultManager.isOriginalPendingRemoval(sourceUri.toString())
+                )
+                // Stand in for the user's confirmation: delete through the shell, then report it.
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .executeShellCommand("content delete --uri $sourceUri")
+                    .close()
+                delay(1000)
+                vaultManager.onOriginalsRemoved(listOf(sourceUri.toString()))
+            }
+            assertFalse(
+                "Original must no longer be pending removal",
+                vaultManager.isOriginalPendingRemoval(sourceUri.toString())
+            )
 
             delay(1000)
             var mediaStoreStillHasRow = false

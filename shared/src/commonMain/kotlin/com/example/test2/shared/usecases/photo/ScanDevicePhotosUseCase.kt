@@ -26,12 +26,13 @@ class ScanDevicePhotosUseCase(
             return scanResult
         }
 
-        val processedPhotos = if (scanResult.photos.isNotEmpty() && vaultPort.isVaultEnabled() && vaultPort.hasAllFilesAccess()) {
+        val processedPhotos = if (scanResult.photos.isNotEmpty() && vaultPort.isVaultEnabled() && vaultPort.hasVaultStorageAccess()) {
             vaultPort.beginInternalEviction()
             try {
                 scanResult.photos.map { photo ->
                     if (photo.isScreenshot &&
                         !photo.filePath.endsWith(".enc") &&
+                        !vaultPort.isOriginalPendingRemoval(photo.filePath) &&
                         vaultPort.shouldAutoVaultPhoto(photo.id, photo.dateAdded)
                     ) {
                         val uriStr = if (photo.filePath.startsWith("content://")) photo.filePath else null

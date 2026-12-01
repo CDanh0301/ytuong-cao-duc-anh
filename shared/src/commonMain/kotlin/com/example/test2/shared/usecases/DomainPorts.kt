@@ -5,7 +5,9 @@ import com.example.test2.shared.models.ActionCardType
 import com.example.test2.shared.models.Category
 import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
+import com.example.test2.shared.models.UserAccountTier
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 data class DeviceScanOutput(
     val photos: List<Photo>,
@@ -55,7 +57,14 @@ interface MediaScannerPort {
 interface VaultPort {
     fun isVaultEnabled(): Boolean
     fun setVaultEnabled(enabled: Boolean)
-    fun hasAllFilesAccess(): Boolean
+    /** True when the app can read device photos, which is all the vault needs to encrypt a copy. */
+    fun hasVaultStorageAccess(): Boolean
+
+    /**
+     * True when the photo at [uriString] is already encrypted in the vault and its public original
+     * is only waiting for the user's system delete confirmation. Such originals must not be vaulted again.
+     */
+    fun isOriginalPendingRemoval(uriString: String): Boolean = false
     fun shouldAutoVaultPhoto(photoId: String, dateAddedMillis: Long): Boolean
     fun beginInternalEviction()
     fun endInternalEviction()
@@ -196,4 +205,13 @@ interface MediaObserverPort {
 interface MetadataSyncPort {
     fun markMetadataDirty()
     fun consumeMetadataDirty(): Boolean
+}
+
+data class RuntimeTierConfig(
+    val earlyAccessUnlimited: Boolean = UserAccountTier.IS_EARLY_ACCESS_UNLIMITED,
+    val freeAiScansQuota: Int = 50
+)
+
+interface RuntimeConfigPort {
+    val tierConfig: StateFlow<RuntimeTierConfig>
 }

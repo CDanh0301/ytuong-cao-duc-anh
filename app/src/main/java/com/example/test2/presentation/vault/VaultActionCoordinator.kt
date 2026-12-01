@@ -33,9 +33,13 @@ class VaultActionCoordinator(
     fun confirmEnableVault(vaultAll: Boolean, scopeForScan: CoroutineScope) {
         val scope = if (vaultAll) VaultPrefsDataSource.SCOPE_ALL else VaultPrefsDataSource.SCOPE_NEW_ONLY
         vaultState.showEnableVaultScopeDialog.value = false
-        if (!vaultManager.hasAllFilesAccess()) {
+        if (!vaultManager.hasVaultStorageAccess()) {
+            vaultManager.setPendingVaultScope(null)
+            vaultState.showVaultPermissionDeniedBanner.value = MISSING_PHOTO_ACCESS_MESSAGE
+        } else if (vaultManager.shouldOfferMediaManagement()) {
+            // Optional: with "Media management" granted, originals leave the gallery without a prompt.
             vaultManager.setPendingVaultScope(scope)
-            vaultState.showAllFilesAccessDialog.value = true
+            vaultState.showMediaManagementDialog.value = true
         } else {
             vaultManager.setPendingVaultScope(null)
             activateVaultNow(scope, scopeForScan)
@@ -68,11 +72,10 @@ class VaultActionCoordinator(
         val pendingScope = vaultManager.getPendingVaultScope()
         if (pendingScope != null) {
             vaultManager.setPendingVaultScope(null)
-            if (vaultManager.hasAllFilesAccess()) {
+            if (vaultManager.hasVaultStorageAccess()) {
                 activateVaultNow(pendingScope, scopeForScan)
             } else {
-                vaultState.showVaultPermissionDeniedBanner.value =
-                    "Két bảo mật chưa được bật do thiếu quyền Quản lý tất cả tệp"
+                vaultState.showVaultPermissionDeniedBanner.value = MISSING_PHOTO_ACCESS_MESSAGE
             }
         }
     }
@@ -142,8 +145,8 @@ class VaultActionCoordinator(
     }
 
     fun vaultSinglePhoto(photo: Photo, coroutineScope: CoroutineScope) {
-        if (!vaultManager.hasAllFilesAccess()) {
-            vaultState.showAllFilesAccessDialog.value = true
+        if (!vaultManager.hasVaultStorageAccess()) {
+            vaultState.showVaultPermissionDeniedBanner.value = MISSING_PHOTO_ACCESS_MESSAGE
             return
         }
         if (!deviceSecurity.isDeviceSecure()) {
@@ -172,8 +175,8 @@ class VaultActionCoordinator(
         onCompleted: () -> Unit = {}
     ) {
         if (photos.isEmpty()) return
-        if (!vaultManager.hasAllFilesAccess()) {
-            vaultState.showAllFilesAccessDialog.value = true
+        if (!vaultManager.hasVaultStorageAccess()) {
+            vaultState.showVaultPermissionDeniedBanner.value = MISSING_PHOTO_ACCESS_MESSAGE
             return
         }
         if (!deviceSecurity.isDeviceSecure()) {
@@ -204,5 +207,20 @@ class VaultActionCoordinator(
                 vaultState.showRestoreSuccessBanner.value = "Không thể đưa các ảnh đã chọn vào Két bảo mật."
             }
         }
+    }
+
+    /** Called after the system confirmed deletion of vaulted originals. */
+    fun completeOriginalRemoval(uriStrings: List<String>, coroutineScope: CoroutineScope) {
+        if (uriStrings.isEmpty()) return
+        coroutineScope.launch(Dispatchers.IO) {
+            vaultManager.onOriginalsRemoved(uriStrings)
+            vaultManager.prunePendingOriginalRemovals()
+            orchestrator.scanDevicePhotos(coroutineScope)
+        }
+    }
+
+    companion object {
+        const val MISSING_PHOTO_ACCESS_MESSAGE =
+            "Cần cấp quyền truy cập ảnh cho MemoCap để dùng Két bảo mật"
     }
 }

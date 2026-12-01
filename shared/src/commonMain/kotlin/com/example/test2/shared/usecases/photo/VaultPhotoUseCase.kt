@@ -34,8 +34,8 @@ class VaultPhotoUseCase(
     private val repository: IPhotoRepository
 ) {
     suspend fun vaultPhoto(photo: Photo): Result<VaultedFileResult> {
-        if (!vaultPort.hasAllFilesAccess()) {
-            return Result.failure(IllegalStateException("All files access permission required"))
+        if (!vaultPort.hasVaultStorageAccess()) {
+            return Result.failure(IllegalStateException("Photo access permission required"))
         }
         repository.awaitInitialLoad()
         vaultPort.beginInternalEviction()
@@ -76,8 +76,8 @@ class VaultPhotoUseCase(
         photos: List<Photo>,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<VaultBatchResult> {
-        if (!vaultPort.hasAllFilesAccess()) {
-            return Result.failure(IllegalStateException("All files access permission required"))
+        if (!vaultPort.hasVaultStorageAccess()) {
+            return Result.failure(IllegalStateException("Photo access permission required"))
         }
         repository.awaitInitialLoad()
         val eligible = photos.filterNot { it.filePath.endsWith(".enc") }

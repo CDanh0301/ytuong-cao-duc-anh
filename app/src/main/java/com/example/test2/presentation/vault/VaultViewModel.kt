@@ -8,7 +8,11 @@ import com.example.test2.shared.repository.IPhotoRepository
 import com.example.test2.shared.usecases.DeviceSecurityPort
 import com.example.test2.shared.usecases.WidgetPort
 import com.example.test2.storage.isEncryptedPath
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,14 +45,14 @@ class VaultViewModel(
         vaultState.isVaultEnabled,
         vaultState.isAppUnlocked,
         vaultState.showPrivacyConsentDialog,
-        vaultState.showAllFilesAccessDialog,
+        vaultState.showMediaManagementDialog,
         vaultState.showEnableVaultScopeDialog
     ) { enabled, unlocked, consent, allFiles, scope ->
         VaultUiState(
             isVaultEnabled = enabled,
             isAppUnlocked = unlocked,
             showPrivacyConsentDialog = consent,
-            showAllFilesAccessDialog = allFiles,
+            showMediaManagementDialog = allFiles,
             showEnableVaultScopeDialog = scope
         )
     }
@@ -90,9 +94,9 @@ class VaultViewModel(
         _events.tryEmit(VaultUiEvent.RequestBiometricUnlock)
     }
 
-    fun openAllFilesSettings() {
-        vaultState.showAllFilesAccessDialog.value = false
-        _events.tryEmit(VaultUiEvent.OpenAllFilesSettings)
+    fun openMediaManagementSettings() {
+        vaultState.showMediaManagementDialog.value = false
+        _events.tryEmit(VaultUiEvent.OpenMediaManagementSettings)
     }
 
     fun openDeviceLockSettings() {
@@ -106,9 +110,64 @@ class VaultViewModel(
     fun dismissEnableVaultScopeDialog() { vaultState.showEnableVaultScopeDialog.value = false }
     fun dismissDisableVaultDialog() { vaultState.showDisableVaultDialog.value = false }
 
-    fun cancelAllFilesAccessDialog() {
+    /**
+     * "Để sau": enable the vault anyway. Originals are then removed through a system
+     * confirmation dialog the next time the app is in the foreground.
+     */
+    fun skipMediaManagement() {
+        vaultState.showMediaManagementDialog.value = false
+        val pendingScope = vaultManager.getPendingVaultScope() ?: return
         vaultManager.setPendingVaultScope(null)
-        vaultState.showAllFilesAccessDialog.value = false
+        vaultCoordinator.activateVaultNow(pendingScope, viewModelScope)
+    }
+
+    // --- Removal of vaulted originals (scoped storage, no "All files access") ---
+
+    private val isInForeground = MutableStateFlow(false)
+    private var removalInFlight: List<String>? = null
+    private val declinedThisSession = mutableSetOf<String>()
+
+    init {
+        observePendingOriginalRemovals()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun observePendingOriginalRemovals() {
+        viewModelScope.launch {
+            // Only prompt while the app is visible and the vault lock screen is not showing.
+            combine(
+                vaultManager.pendingOriginalRemovals,
+                isInForeground,
+                vaultState.isAppUnlocked
+            ) { pending, foreground, unlocked ->
+                if (foreground && unlocked) pending else emptySet()
+            }
+                .debounce(ORIGINAL_REMOVAL_DEBOUNCE_MS)
+                .collect { candidates ->
+                    if (candidates.isEmpty() || removalInFlight != null) return@collect
+                    val live = vaultManager.prunePendingOriginalRemovals() - declinedThisSession
+                    if (live.isNotEmpty() && isInForeground.value && vaultState.isAppUnlocked.value && removalInFlight == null) {
+                        val batch = live.toList()
+                        removalInFlight = batch
+                        _events.tryEmit(VaultUiEvent.RequestOriginalRemoval(batch))
+                    }
+                }
+        }
+    }
+
+    fun onAppForegroundChanged(foreground: Boolean) {
+        isInForeground.value = foreground
+    }
+
+    fun onOriginalRemovalResult(deleted: Boolean) {
+        val batch = removalInFlight ?: return
+        removalInFlight = null
+        if (deleted) {
+            vaultCoordinator.completeOriginalRemoval(batch, viewModelScope)
+        } else {
+            // Ask again on the next app start rather than nagging during this session.
+            declinedThisSession.addAll(batch)
+        }
     }
 
     fun onEnableVault() {
@@ -174,4 +233,8 @@ class VaultViewModel(
     fun vaultSinglePhoto(photo: Photo) = vaultCoordinator.vaultSinglePhoto(photo, viewModelScope)
     fun vaultMultiplePhotos(photos: List<Photo>, onCompleted: () -> Unit = {}) =
         vaultCoordinator.vaultMultiplePhotos(photos, viewModelScope, onCompleted)
+
+    private companion object {
+        const val ORIGINAL_REMOVAL_DEBOUNCE_MS = 1_500L
+    }
 }

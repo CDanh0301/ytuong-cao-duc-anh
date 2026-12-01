@@ -18,7 +18,7 @@ class VaultStateStore(
     val isVaultEnabled = MutableStateFlow(vaultManager.isVaultEnabled())
     val isAppUnlocked = MutableStateFlow(!vaultManager.isVaultEnabled())
     val showPrivacyConsentDialog = MutableStateFlow(false)
-    val showAllFilesAccessDialog = MutableStateFlow(false)
+    val showMediaManagementDialog = MutableStateFlow(false)
     val showEnableVaultScopeDialog = MutableStateFlow(false)
     val isRestoringPhotos = MutableStateFlow(false)
     val restoreProgress = MutableStateFlow(RestoreProgress(0, 0))

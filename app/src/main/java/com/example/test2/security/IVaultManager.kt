@@ -1,5 +1,7 @@
 package com.example.test2.security
 
+import kotlinx.coroutines.flow.StateFlow
+
 data class VaultResult(
     val newFilePath: String,
     val newFileName: String,
@@ -36,7 +38,27 @@ interface IVaultManager {
     fun shouldAutoVaultPhoto(photoId: String, dateAddedMillis: Long): Boolean
     fun hasPromptedConsent(): Boolean
     fun setPromptedConsent(prompted: Boolean)
-    fun hasAllFilesAccess(): Boolean
+    /** True when the app may read device photos (READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE). */
+    fun hasVaultStorageAccess(): Boolean
+
+    /**
+     * True on Android 12+ when the user has not yet granted "Media management", so offering it
+     * would let vaulted originals be removed from the gallery without a confirmation each time.
+     */
+    fun shouldOfferMediaManagement(): Boolean
+
+    /**
+     * Content URIs of public originals that are already encrypted in the vault but still need the
+     * user's system delete confirmation (Android 11+ scoped storage). Process-wide and persisted.
+     */
+    val pendingOriginalRemovals: StateFlow<Set<String>>
+    fun isOriginalPendingRemoval(uriString: String): Boolean
+
+    /** Forgets [uriStrings] after the system confirmed their deletion. */
+    fun onOriginalsRemoved(uriStrings: Collection<String>)
+
+    /** Drops entries whose MediaStore row no longer exists and returns what is still pending. */
+    suspend fun prunePendingOriginalRemovals(): Set<String>
     fun sanitizeRestoreFileName(rawTitle: String, encryptedFilePath: String, fallbackFileName: String): String
     fun beginInternalEviction()
     fun endInternalEviction()

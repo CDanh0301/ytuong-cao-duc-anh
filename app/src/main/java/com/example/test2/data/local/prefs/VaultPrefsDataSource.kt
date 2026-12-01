@@ -59,7 +59,16 @@ class VaultPrefsDataSource(context: Context) {
         prefs.edit().remove(KEY_RESTORED_EXEMPT_IDS).commit()
     }
 
+    fun getPendingOriginalRemovals(): Set<String> {
+        return prefs.getStringSet(KEY_PENDING_ORIGINAL_REMOVALS, null)?.toSet() ?: emptySet()
+    }
+
+    fun savePendingOriginalRemovals(uris: Set<String>) {
+        prefs.edit().putStringSet(KEY_PENDING_ORIGINAL_REMOVALS, HashSet(uris)).commit()
+    }
+
     companion object {
+        private const val KEY_PENDING_ORIGINAL_REMOVALS = "pending_original_removals"
         private const val PREF_NAME = "privacy_vault_prefs"
         private const val KEY_VAULT_ENABLED = "is_vault_enabled"
         private const val KEY_HAS_PROMPTED_CONSENT = "has_prompted_consent"

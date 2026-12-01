@@ -3,6 +3,7 @@ package com.example.test2.data.local.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.test2.BuildConfig
+import com.example.test2.config.RuntimeConfigHolder
 
 data class CloudAiConfig(
     val apiKey: String,
@@ -21,6 +22,12 @@ object CloudAiDefaults {
     const val HARDCODED_MODEL_NAME = "gemini-3.5-flash-lite"
     const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
     const val DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2"
+
+    fun effectiveModelName(): String =
+        RuntimeConfigHolder.currentConfig().cloudAiModelName.trim().ifBlank { DEFAULT_MODEL }
+
+    fun effectiveEmbeddingModel(): String =
+        RuntimeConfigHolder.currentConfig().cloudAiEmbeddingModel.trim().ifBlank { DEFAULT_EMBEDDING_MODEL }
 }
 
 /**
@@ -35,7 +42,7 @@ class CloudAiPrefsDataSource(context: Context) {
     fun getConfig(): CloudAiConfig {
         val proxyBaseUrl = CloudAiDefaults.PROXY_BASE_URL
         val apiKey = prefs.getString(KEY_API_KEY, "") ?: ""
-        var modelName = CloudAiDefaults.HARDCODED_MODEL_NAME.trim().ifBlank { CloudAiDefaults.DEFAULT_MODEL }
+        var modelName = CloudAiDefaults.effectiveModelName()
         if (modelName.contains("1.5") || modelName.contains("2.0") || modelName.contains("2.5")) {
             modelName = CloudAiDefaults.DEFAULT_MODEL
         }

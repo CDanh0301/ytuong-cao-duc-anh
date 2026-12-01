@@ -1,10 +1,13 @@
 package com.example.test2.ai
 
 import android.content.Context
+import com.example.test2.config.RuntimeConfigHolder
 import com.example.test2.data.local.prefs.CloudAiDefaults
 import com.example.test2.data.local.prefs.CloudAiPrefsDataSource
 import com.example.test2.data.remote.CategoryCandidateSnippet
+import com.example.test2.security.AppCheckHolder
 import com.example.test2.shared.models.Category
+import com.example.test2.telemetry.PerformanceHolder
 import com.example.test2.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -25,8 +28,12 @@ import java.net.URL
 object GeminiRateLimiter {
     private val mutex = Mutex()
     private var lastRequestTime = 0L
-    private const val MIN_INTERVAL_MS = 4800L // 12.5 RPM -> 4.8s/req safe buffer
+    private const val DEFAULT_MIN_INTERVAL_MS = 4800L // 12.5 RPM -> 4.8s/req safe buffer
     private var backoffUntilMillis = 0L
+
+    private fun currentMinIntervalMs(): Long =
+        RuntimeConfigHolder.currentConfig().geminiMinIntervalMs
+            .takeIf { it in 1_000L..60_000L } ?: DEFAULT_MIN_INTERVAL_MS
 
     suspend fun acquire() {
         mutex.withLock {
@@ -37,8 +44,9 @@ object GeminiRateLimiter {
             }
             val afterBackoff = System.currentTimeMillis()
             val elapsed = afterBackoff - lastRequestTime
-            if (elapsed < MIN_INTERVAL_MS) {
-                delay(MIN_INTERVAL_MS - elapsed)
+            val minIntervalMs = currentMinIntervalMs()
+            if (elapsed < minIntervalMs) {
+                delay(minIntervalMs - elapsed)
             }
             lastRequestTime = System.currentTimeMillis()
         }
@@ -74,9 +82,24 @@ object CloudAiBackendClient {
         return if (CloudPrivacyGateway.isSafeHttpsUrl(candidate)) candidate else null
     }
 
+    internal fun buildProxyRequestHeaders(
+        apiKey: String,
+        appCheckToken: String? = null
+    ): Map<String, String> {
+        val headers = linkedMapOf("Content-Type" to "application/json; charset=UTF-8")
+        if (apiKey.isNotBlank()) {
+            headers["x-goog-api-key"] = apiKey.trim()
+        }
+        if (!appCheckToken.isNullOrBlank()) {
+            headers["X-Firebase-AppCheck"] = appCheckToken.trim()
+        }
+        return headers
+    }
+
     private fun openHttpsConnection(
         urlString: String,
         apiKey: String,
+        appCheckToken: String? = null,
         method: String = "POST",
         connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
         readTimeoutMs: Int = READ_TIMEOUT_MS
@@ -92,9 +115,8 @@ object CloudAiBackendClient {
             if (method == "POST") {
                 doOutput = true
             }
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            if (apiKey.isNotBlank()) {
-                setRequestProperty("x-goog-api-key", apiKey.trim())
+            for ((headerName, headerValue) in buildProxyRequestHeaders(apiKey, appCheckToken)) {
+                setRequestProperty(headerName, headerValue)
             }
         }
     }
@@ -114,63 +136,76 @@ object CloudAiBackendClient {
         visualLabels: List<String> = emptyList()
     ): ParsedScreenshotData = withContext(Dispatchers.IO) {
         val config = CloudAiPrefsDataSource(context).getConfig()
-        val sanitized = CloudPrivacyGateway.prepareForAnalysis(scrubbedText, photoTitle, visualLabels)
+        PerformanceHolder.getTracker().traceSuspend(
+            name = "cloud_ai_single_analyze",
+            attributes = mapOf("model_name" to config.modelName)
+        ) { trace ->
+            val sanitized = CloudPrivacyGateway.prepareForAnalysis(scrubbedText, photoTitle, visualLabels)
 
-        if (sanitized.decision == PrivacyDecision.LOCAL_ONLY || !config.isCloudReady()) {
-            return@withContext SmartHeuristicParser.parse(
-                scrubbedText = scrubbedText,
-                photoTitle = photoTitle,
-                customCategories = if (isPro) categories else emptyList(),
-                hasFace = hasFace,
-                visualLabels = visualLabels
-            )
-        }
+            if (sanitized.decision == PrivacyDecision.LOCAL_ONLY || !config.isCloudReady()) {
+                trace.putAttribute(
+                    "result_source",
+                    if (sanitized.decision == PrivacyDecision.LOCAL_ONLY) "local_only" else "unconfigured_fallback"
+                )
+                return@traceSuspend SmartHeuristicParser.parse(
+                    scrubbedText = scrubbedText,
+                    photoTitle = photoTitle,
+                    customCategories = if (isPro) categories else emptyList(),
+                    hasFace = hasFace,
+                    visualLabels = visualLabels
+                )
+            }
 
-        try {
-            GeminiRateLimiter.acquire()
-            var result: ParsedScreenshotData? = null
-            for (attempt in 0..1) {
-                try {
-                    result = callGeminiApi(
-                        apiKey = config.apiKey,
-                        modelName = config.modelName,
-                        customEndpoint = config.customEndpoint,
-                        proxyBaseUrl = config.proxyBaseUrl,
-                        scrubbedText = sanitized.scrubbedText,
-                        photoTitle = sanitized.scrubbedTitle,
-                        categories = categories,
-                        isPro = isPro,
-                        hasFace = hasFace,
-                        visualLabels = visualLabels
-                    )
-                    break
-                } catch (e: Exception) {
-                    if (e.message?.contains("429") == true && attempt == 0) {
-                        AppLogger.w("CloudAiBackendClient", "Rate limit 429 encountered during single scan. Backing off 2.5s before retry...")
-                        delay(2500L)
-                        continue
-                    } else {
-                        throw e
+            try {
+                val appCheckToken = AppCheckHolder.getTokenForProxy(config.proxyBaseUrl, config.customEndpoint)
+                GeminiRateLimiter.acquire()
+                var result: ParsedScreenshotData? = null
+                for (attempt in 0..1) {
+                    try {
+                        result = callGeminiApi(
+                            apiKey = config.apiKey,
+                            modelName = config.modelName,
+                            customEndpoint = config.customEndpoint,
+                            proxyBaseUrl = config.proxyBaseUrl,
+                            appCheckToken = appCheckToken,
+                            scrubbedText = sanitized.scrubbedText,
+                            photoTitle = sanitized.scrubbedTitle,
+                            categories = categories,
+                            isPro = isPro,
+                            hasFace = hasFace,
+                            visualLabels = visualLabels
+                        )
+                        break
+                    } catch (e: Exception) {
+                        if (e.message?.contains("429") == true && attempt == 0) {
+                            AppLogger.w("CloudAiBackendClient", "Rate limit 429 encountered during single scan. Backing off 2.5s before retry...")
+                            delay(2500L)
+                            continue
+                        } else {
+                            throw e
+                        }
                     }
                 }
+                trace.putAttribute("result_source", if (result != null) "cloud" else "fallback")
+                result ?: SmartHeuristicParser.parse(
+                    scrubbedText = scrubbedText,
+                    photoTitle = photoTitle,
+                    customCategories = if (isPro) categories else emptyList(),
+                    hasFace = hasFace,
+                    visualLabels = visualLabels
+                )
+            } catch (e: Exception) {
+                trace.putAttribute("result_source", "error_fallback")
+                AppLogger.e("CloudAiBackendClient", "Gemini analysis failed for model ${config.modelName}: ${e.message}. Falling back to SmartHeuristicParser.", e)
+                // Graceful fallback to on-device heuristic parser
+                SmartHeuristicParser.parse(
+                    scrubbedText = scrubbedText,
+                    photoTitle = photoTitle,
+                    customCategories = if (isPro) categories else emptyList(),
+                    hasFace = hasFace,
+                    visualLabels = visualLabels
+                )
             }
-            result ?: SmartHeuristicParser.parse(
-                scrubbedText = scrubbedText,
-                photoTitle = photoTitle,
-                customCategories = if (isPro) categories else emptyList(),
-                hasFace = hasFace,
-                visualLabels = visualLabels
-            )
-        } catch (e: Exception) {
-            AppLogger.e("CloudAiBackendClient", "Gemini analysis failed for model ${config.modelName}: ${e.message}. Falling back to SmartHeuristicParser.", e)
-            // Graceful fallback to on-device heuristic parser
-            SmartHeuristicParser.parse(
-                scrubbedText = scrubbedText,
-                photoTitle = photoTitle,
-                customCategories = if (isPro) categories else emptyList(),
-                hasFace = hasFace,
-                visualLabels = visualLabels
-            )
         }
     }
 
@@ -183,6 +218,7 @@ object CloudAiBackendClient {
         modelName: String,
         customEndpoint: String,
         proxyBaseUrl: String,
+        appCheckToken: String? = null,
         scrubbedText: String,
         photoTitle: String,
         categories: List<Category>,
@@ -267,7 +303,7 @@ object CloudAiBackendClient {
             put("generationConfig", generationConfig)
         }
 
-        val conn = openHttpsConnection(urlString = urlString, apiKey = apiKey)
+        val conn = openHttpsConnection(urlString = urlString, apiKey = apiKey, appCheckToken = appCheckToken)
 
         OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
             writer.write(requestBody.toString())
@@ -344,40 +380,34 @@ object CloudAiBackendClient {
     ): Map<String, ParsedScreenshotData> = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext emptyMap()
         val config = CloudAiPrefsDataSource(context).getConfig()
+        PerformanceHolder.getTracker().traceSuspend(
+            name = "cloud_ai_batch_analyze",
+            attributes = mapOf("model_name" to config.modelName)
+        ) { trace ->
+            trace.putMetric("batch_size", items.size.toLong())
 
-        // Defense-in-depth: sanitize and separate LOCAL_ONLY items from CLOUD_ELIGIBLE
-        val eligibleItems = mutableListOf<BatchPhotoItem>()
-        val localOnlyItems = mutableListOf<BatchPhotoItem>()
-        for (item in items) {
-            val sanitized = CloudPrivacyGateway.prepareForAnalysis(
-                rawOrScrubbedText = item.scrubbedText,
-                photoTitle = item.photoTitle,
-                visualLabels = item.visualLabels
-            )
-            if (sanitized.decision == PrivacyDecision.CLOUD_ELIGIBLE) {
-                eligibleItems.add(
-                    item.copy(
-                        photoTitle = sanitized.scrubbedTitle,
-                        scrubbedText = sanitized.scrubbedText
+            // Defense-in-depth: sanitize and separate LOCAL_ONLY items from CLOUD_ELIGIBLE
+            val eligibleItems = mutableListOf<BatchPhotoItem>()
+            val localOnlyItems = mutableListOf<BatchPhotoItem>()
+            for (item in items) {
+                val sanitized = CloudPrivacyGateway.prepareForAnalysis(
+                    rawOrScrubbedText = item.scrubbedText,
+                    photoTitle = item.photoTitle,
+                    visualLabels = item.visualLabels
+                )
+                if (sanitized.decision == PrivacyDecision.CLOUD_ELIGIBLE) {
+                    eligibleItems.add(
+                        item.copy(
+                            photoTitle = sanitized.scrubbedTitle,
+                            scrubbedText = sanitized.scrubbedText
+                        )
                     )
-                )
-            } else {
-                localOnlyItems.add(item)
+                } else {
+                    localOnlyItems.add(item)
+                }
             }
-        }
 
-        val localResults = localOnlyItems.associate { item ->
-            item.photoId to SmartHeuristicParser.parse(
-                scrubbedText = item.scrubbedText,
-                photoTitle = item.photoTitle,
-                customCategories = if (isPro) categories else emptyList(),
-                hasFace = item.hasFace,
-                visualLabels = item.visualLabels
-            )
-        }
-
-        if (!config.isCloudReady() || eligibleItems.isEmpty()) {
-            val remainingLocal = eligibleItems.associate { item ->
+            val localResults = localOnlyItems.associate { item ->
                 item.photoId to SmartHeuristicParser.parse(
                     scrubbedText = item.scrubbedText,
                     photoTitle = item.photoTitle,
@@ -386,37 +416,57 @@ object CloudAiBackendClient {
                     visualLabels = item.visualLabels
                 )
             }
-            return@withContext (localResults + remainingLocal)
-        }
 
-        try {
-            GeminiRateLimiter.acquire()
-            val cloudResults = callGeminiBatchApi(
-                apiKey = config.apiKey,
-                modelName = config.modelName,
-                customEndpoint = config.customEndpoint,
-                proxyBaseUrl = config.proxyBaseUrl,
-                items = eligibleItems,
-                categories = categories,
-                isPro = isPro
-            )
-            localResults + cloudResults
-        } catch (e: Exception) {
-            AppLogger.e("CloudAiBackendClient", "Gemini batch analysis failed: ${e.message}", e)
-            if (e.message?.contains("429") == true) {
-                GeminiRateLimiter.reportRateLimitHit()
-            }
-            // Fallback independently for each item in the batch
-            val fallbackMap = eligibleItems.associate { item ->
-                item.photoId to SmartHeuristicParser.parse(
-                    scrubbedText = item.scrubbedText,
-                    photoTitle = item.photoTitle,
-                    customCategories = if (isPro) categories else emptyList(),
-                    hasFace = item.hasFace,
-                    visualLabels = item.visualLabels
+            if (!config.isCloudReady() || eligibleItems.isEmpty()) {
+                trace.putAttribute(
+                    "result_source",
+                    if (eligibleItems.isEmpty()) "local_only" else "unconfigured_fallback"
                 )
+                val remainingLocal = eligibleItems.associate { item ->
+                    item.photoId to SmartHeuristicParser.parse(
+                        scrubbedText = item.scrubbedText,
+                        photoTitle = item.photoTitle,
+                        customCategories = if (isPro) categories else emptyList(),
+                        hasFace = item.hasFace,
+                        visualLabels = item.visualLabels
+                    )
+                }
+                return@traceSuspend (localResults + remainingLocal)
             }
-            localResults + fallbackMap
+
+            try {
+                val appCheckToken = AppCheckHolder.getTokenForProxy(config.proxyBaseUrl, config.customEndpoint)
+                GeminiRateLimiter.acquire()
+                val cloudResults = callGeminiBatchApi(
+                    apiKey = config.apiKey,
+                    modelName = config.modelName,
+                    customEndpoint = config.customEndpoint,
+                    proxyBaseUrl = config.proxyBaseUrl,
+                    appCheckToken = appCheckToken,
+                    items = eligibleItems,
+                    categories = categories,
+                    isPro = isPro
+                )
+                trace.putAttribute("result_source", "cloud")
+                localResults + cloudResults
+            } catch (e: Exception) {
+                trace.putAttribute("result_source", "error_fallback")
+                AppLogger.e("CloudAiBackendClient", "Gemini batch analysis failed: ${e.message}", e)
+                if (e.message?.contains("429") == true) {
+                    GeminiRateLimiter.reportRateLimitHit()
+                }
+                // Fallback independently for each item in the batch
+                val fallbackMap = eligibleItems.associate { item ->
+                    item.photoId to SmartHeuristicParser.parse(
+                        scrubbedText = item.scrubbedText,
+                        photoTitle = item.photoTitle,
+                        customCategories = if (isPro) categories else emptyList(),
+                        hasFace = item.hasFace,
+                        visualLabels = item.visualLabels
+                    )
+                }
+                localResults + fallbackMap
+            }
         }
     }
 
@@ -511,6 +561,7 @@ object CloudAiBackendClient {
         modelName: String,
         customEndpoint: String,
         proxyBaseUrl: String,
+        appCheckToken: String? = null,
         items: List<BatchPhotoItem>,
         categories: List<Category>,
         isPro: Boolean = false
@@ -620,7 +671,7 @@ object CloudAiBackendClient {
             put("generationConfig", generationConfig)
         }
 
-        val conn = openHttpsConnection(urlString = urlString, apiKey = apiKey)
+        val conn = openHttpsConnection(urlString = urlString, apiKey = apiKey, appCheckToken = appCheckToken)
 
         OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
             writer.write(requestBody.toString())
@@ -688,18 +739,24 @@ object CloudAiBackendClient {
         }
         if (eligibleTargets.isEmpty()) return@withContext texts.map { null }
 
+        val effectiveModelName = if (modelName == CloudAiDefaults.DEFAULT_EMBEDDING_MODEL) {
+            CloudAiDefaults.effectiveEmbeddingModel()
+        } else {
+            modelName
+        }
         val urlString = resolveEndpointUrl(
-            modelName = modelName,
+            modelName = effectiveModelName,
             action = "batchEmbedContents",
             proxyBaseUrl = effectiveProxyUrl
         ) ?: return@withContext texts.map { null }
 
         try {
+            val appCheckToken = AppCheckHolder.getTokenForProxy(effectiveProxyUrl, "")
             val requestsArray = JSONArray()
             for ((_, cleanScrubbed) in eligibleTargets) {
                 val cleanText = cleanScrubbed.take(2048)
                 val reqObj = JSONObject().apply {
-                    put("model", "models/$modelName")
+                    put("model", "models/$effectiveModelName")
                     val contentObj = JSONObject().apply {
                         val partsArray = JSONArray().apply {
                             put(JSONObject().apply { put("text", cleanText.ifBlank { " " }) })
@@ -719,7 +776,11 @@ object CloudAiBackendClient {
                 put("requests", requestsArray)
             }
 
-            val conn = openHttpsConnection(urlString = urlString, apiKey = effectiveApiKey)
+            val conn = openHttpsConnection(
+                urlString = urlString,
+                apiKey = effectiveApiKey,
+                appCheckToken = appCheckToken
+            )
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
                 writer.write(requestBody.toString())
@@ -796,17 +857,23 @@ object CloudAiBackendClient {
             return@withContext null
         }
 
+        val effectiveModelName = if (modelName == CloudAiDefaults.DEFAULT_EMBEDDING_MODEL) {
+            CloudAiDefaults.effectiveEmbeddingModel()
+        } else {
+            modelName
+        }
         val cleanText = check.scrubbedText.take(2048) // Safe input size
         val urlString = resolveEndpointUrl(
-            modelName = modelName,
+            modelName = effectiveModelName,
             action = "embedContent",
             proxyBaseUrl = effectiveProxyUrl
         ) ?: return@withContext null
 
         try {
+            val appCheckToken = AppCheckHolder.getTokenForProxy(effectiveProxyUrl, "")
             GeminiRateLimiter.acquire()
             val requestBody = JSONObject().apply {
-                put("model", "models/$modelName")
+                put("model", "models/$effectiveModelName")
                 val contentObj = JSONObject().apply {
                     val partsArray = JSONArray().apply {
                         put(JSONObject().apply { put("text", cleanText) })
@@ -820,7 +887,11 @@ object CloudAiBackendClient {
                 }
             }
 
-            val conn = openHttpsConnection(urlString = urlString, apiKey = effectiveApiKey)
+            val conn = openHttpsConnection(
+                urlString = urlString,
+                apiKey = effectiveApiKey,
+                appCheckToken = appCheckToken
+            )
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
                 writer.write(requestBody.toString())
@@ -908,8 +979,13 @@ object CloudAiBackendClient {
         }
         if (safeCandidates.isEmpty()) return@withContext emptyList()
 
+        val effectiveModelName = if (modelName == CloudAiDefaults.DEFAULT_MODEL) {
+            CloudAiDefaults.effectiveModelName()
+        } else {
+            modelName
+        }
         val urlString = resolveEndpointUrl(
-            modelName = modelName,
+            modelName = effectiveModelName,
             action = "generateContent",
             proxyBaseUrl = effectiveProxyUrl
         ) ?: return@withContext emptyList()
@@ -939,6 +1015,7 @@ object CloudAiBackendClient {
         }
 
         try {
+            val appCheckToken = AppCheckHolder.getTokenForProxy(effectiveProxyUrl, "")
             GeminiRateLimiter.acquire()
             val requestBody = JSONObject().apply {
                 val contentsArray = JSONArray().apply {
@@ -959,7 +1036,11 @@ object CloudAiBackendClient {
                 put("generationConfig", generationConfig)
             }
 
-            val conn = openHttpsConnection(urlString = urlString, apiKey = effectiveApiKey)
+            val conn = openHttpsConnection(
+                urlString = urlString,
+                apiKey = effectiveApiKey,
+                appCheckToken = appCheckToken
+            )
 
             OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
                 writer.write(requestBody.toString())

@@ -10,6 +10,7 @@ import com.example.test2.data.remote.GeminiApiService
 import com.example.test2.data.remote.GeminiApiServiceImpl
 import com.example.test2.services.CloudUpgradeWorker
 import com.example.test2.shared.repository.IPhotoRepository
+import com.example.test2.telemetry.PerformanceHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -55,105 +56,116 @@ class SemanticSearchCoordinator(
             )
         }
 
-        val parsedQuery = TemporalQueryParser.parse(trimmed)
-        val cleanQuery = parsedQuery.cleanTextQuery
-        val dateRange = parsedQuery.dateRangeMillis
-
-        // Phase 5: Privacy hardening - Scrub query via CloudPrivacyGateway before any cloud embedding
-        val cloudQueryCheck = CloudPrivacyGateway.prepareTextForEmbedding(cleanQuery)
-        val scrubbedQuery = cloudQueryCheck.scrubbedText
-
-        // 1. FTS5 BM25 Ranked keyword search
-        val ftsRankedList = if (cleanQuery.isNotBlank()) {
-            ftsDao.searchPhotosFtsRanked(cleanQuery)
-        } else {
-            emptyList()
-        }
-
-        val ftsIds = ftsRankedList.map { it.first }
         val isPro = repository.accountTier.value.isPro
+        PerformanceHolder.getTracker().traceSuspend(
+            name = "semantic_search_query",
+            attributes = mapOf("tier" to if (isPro) "pro" else "free")
+        ) { trace ->
+            val parsedQuery = TemporalQueryParser.parse(trimmed)
+            val cleanQuery = parsedQuery.cleanTextQuery
+            val dateRange = parsedQuery.dateRangeMillis
 
-        if (isPro) {
-            val aiConfig = cloudAiPrefs.getConfig()
-            val neuralVectors = vectorDao.getAllPhotoNeuralVectors()
+            // Phase 5: Privacy hardening - Scrub query via CloudPrivacyGateway before any cloud embedding
+            val cloudQueryCheck = CloudPrivacyGateway.prepareTextForEmbedding(cleanQuery)
+            val scrubbedQuery = cloudQueryCheck.scrubbedText
 
-            var vectorRankedList: List<Pair<String, Float>> = emptyList()
+            // 1. FTS5 BM25 Ranked keyword search
+            val ftsRankedList = if (cleanQuery.isNotBlank()) {
+                ftsDao.searchPhotosFtsRanked(cleanQuery)
+            } else {
+                emptyList()
+            }
 
-            // Pro cloud semantic embedding with RETRIEVAL_QUERY taskType and in-memory cache
-            if (aiConfig.isCloudReady() && cloudQueryCheck.isMeaningfulForCloud && neuralVectors.isNotEmpty()) {
-                var queryNeuralVec = queryEmbeddingCache[scrubbedQuery]
-                if (queryNeuralVec == null) {
-                    queryNeuralVec = geminiApiService.getEmbedding(
-                        text = scrubbedQuery,
-                        apiKey = aiConfig.apiKey,
-                        modelName = CloudAiDefaults.DEFAULT_EMBEDDING_MODEL,
-                        taskType = "RETRIEVAL_QUERY"
-                    )
+            val ftsIds = ftsRankedList.map { it.first }
+
+            if (isPro) {
+                val aiConfig = cloudAiPrefs.getConfig()
+                val neuralVectors = vectorDao.getAllPhotoNeuralVectors()
+
+                var vectorRankedList: List<Pair<String, Float>> = emptyList()
+                var usedNeuralVec = false
+
+                // Pro cloud semantic embedding with RETRIEVAL_QUERY taskType and in-memory cache
+                if (aiConfig.isCloudReady() && cloudQueryCheck.isMeaningfulForCloud && neuralVectors.isNotEmpty()) {
+                    var queryNeuralVec = queryEmbeddingCache[scrubbedQuery]
+                    if (queryNeuralVec == null) {
+                        queryNeuralVec = geminiApiService.getEmbedding(
+                            text = scrubbedQuery,
+                            apiKey = aiConfig.apiKey,
+                            modelName = CloudAiDefaults.effectiveEmbeddingModel(),
+                            taskType = "RETRIEVAL_QUERY"
+                        )
+                        if (queryNeuralVec != null) {
+                            queryEmbeddingCache[scrubbedQuery] = queryNeuralVec
+                        }
+                    }
+
                     if (queryNeuralVec != null) {
-                        queryEmbeddingCache[scrubbedQuery] = queryNeuralVec
+                        usedNeuralVec = true
+                        vectorRankedList = VectorSemanticSearchEngine.searchWithQueryVector(
+                            queryVector = queryNeuralVec,
+                            indexedVectors = neuralVectors,
+                            minSimilarity = MIN_NEURAL_SIMILARITY
+                        )
                     }
                 }
+                trace.putAttribute("used_neural_vec", usedNeuralVec.toString())
 
-                if (queryNeuralVec != null) {
-                    vectorRankedList = VectorSemanticSearchEngine.searchWithQueryVector(
-                        queryVector = queryNeuralVec,
-                        indexedVectors = neuralVectors,
-                        minSimilarity = MIN_NEURAL_SIMILARITY
+                // Fallback to on-device 128D vector engine if cloud neural embedding wasn't available / offline
+                if (vectorRankedList.isEmpty() && cleanQuery.isNotBlank()) {
+                    val allVectors = vectorDao.getAllPhotoVectors()
+                    val customCategories = repository.categories.value
+                    vectorRankedList = VectorSemanticSearchEngine.search(
+                        query = cleanQuery,
+                        indexedVectors = allVectors,
+                        customCategories = customCategories,
+                        minSimilarity = MIN_ON_DEVICE_SIMILARITY
                     )
                 }
-            }
 
-            // Fallback to on-device 128D vector engine if cloud neural embedding wasn't available / offline
-            if (vectorRankedList.isEmpty() && cleanQuery.isNotBlank()) {
-                val allVectors = vectorDao.getAllPhotoVectors()
-                val customCategories = repository.categories.value
-                vectorRankedList = VectorSemanticSearchEngine.search(
-                    query = cleanQuery,
-                    indexedVectors = allVectors,
-                    customCategories = customCategories,
-                    minSimilarity = MIN_ON_DEVICE_SIMILARITY
+                // Phase 3: Reciprocal Rank Fusion (RRF) to merge keyword (BM25) and vector cosine similarity ranks
+                val allCandidateIds = (ftsIds + vectorRankedList.map { it.first }).distinct()
+                val ftsRankMap = ftsIds.withIndex().associate { it.value to it.index + 1 }
+                val vecRankMap = vectorRankedList.map { it.first }.withIndex().associate { it.value to it.index + 1 }
+
+                val rrfScores = mutableListOf<Pair<String, Double>>()
+                for (id in allCandidateIds) {
+                    val rFts = ftsRankMap[id]
+                    val rVec = vecRankMap[id]
+                    val ftsScorePart = if (rFts != null) 1.0 / (RRF_K + rFts) else 0.0
+                    val vecScorePart = if (rVec != null) 1.2 / (RRF_K + rVec) else 0.0
+                    rrfScores.add(id to (ftsScorePart + vecScorePart))
+                }
+
+                val sortedRrf = rrfScores.sortedByDescending { it.second }
+                val topScore = sortedRrf.firstOrNull()?.second ?: 0.0
+                val cutoff = topScore * TOP_SCORE_CUTOFF_RATIO
+                val filteredRrf = sortedRrf.filter { it.second >= cutoff }
+                val finalMatchingIds = filteredRrf.map { it.first }.toSet()
+
+                // Normalize scores to [0.0..1.0] for UI badge
+                val maxRrf = if (topScore > 0.0) topScore else 1.0
+                val displayScores = filteredRrf.associate {
+                    it.first to (it.second / maxRrf).toFloat()
+                }
+
+                trace.putMetric("result_count", finalMatchingIds.size.toLong())
+                SearchCoordinatorResult(
+                    matchingIds = finalMatchingIds,
+                    dateRange = dateRange,
+                    semanticMatchScores = displayScores
+                )
+            } else {
+                trace.putAttribute("used_neural_vec", "false")
+                // Free Tier: FTS5 multi-term matching with BM25 ranking (no cloud quota cost)
+                val finalMatchingIds = ftsIds.toSet()
+                trace.putMetric("result_count", finalMatchingIds.size.toLong())
+                SearchCoordinatorResult(
+                    matchingIds = if (cleanQuery.isBlank() && dateRange != null) null else finalMatchingIds,
+                    dateRange = dateRange,
+                    semanticMatchScores = emptyMap()
                 )
             }
-
-            // Phase 3: Reciprocal Rank Fusion (RRF) to merge keyword (BM25) and vector cosine similarity ranks
-            val allCandidateIds = (ftsIds + vectorRankedList.map { it.first }).distinct()
-            val ftsRankMap = ftsIds.withIndex().associate { it.value to it.index + 1 }
-            val vecRankMap = vectorRankedList.map { it.first }.withIndex().associate { it.value to it.index + 1 }
-
-            val rrfScores = mutableListOf<Pair<String, Double>>()
-            for (id in allCandidateIds) {
-                val rFts = ftsRankMap[id]
-                val rVec = vecRankMap[id]
-                val ftsScorePart = if (rFts != null) 1.0 / (RRF_K + rFts) else 0.0
-                val vecScorePart = if (rVec != null) 1.2 / (RRF_K + rVec) else 0.0
-                rrfScores.add(id to (ftsScorePart + vecScorePart))
-            }
-
-            val sortedRrf = rrfScores.sortedByDescending { it.second }
-            val topScore = sortedRrf.firstOrNull()?.second ?: 0.0
-            val cutoff = topScore * TOP_SCORE_CUTOFF_RATIO
-            val filteredRrf = sortedRrf.filter { it.second >= cutoff }
-            val finalMatchingIds = filteredRrf.map { it.first }.toSet()
-
-            // Normalize scores to [0.0..1.0] for UI badge
-            val maxRrf = if (topScore > 0.0) topScore else 1.0
-            val displayScores = filteredRrf.associate {
-                it.first to (it.second / maxRrf).toFloat()
-            }
-
-            SearchCoordinatorResult(
-                matchingIds = finalMatchingIds,
-                dateRange = dateRange,
-                semanticMatchScores = displayScores
-            )
-        } else {
-            // Free Tier: FTS5 multi-term matching with BM25 ranking (no cloud quota cost)
-            val finalMatchingIds = ftsIds.toSet()
-            SearchCoordinatorResult(
-                matchingIds = if (cleanQuery.isBlank() && dateRange != null) null else finalMatchingIds,
-                dateRange = dateRange,
-                semanticMatchScores = emptyMap()
-            )
         }
     }
 

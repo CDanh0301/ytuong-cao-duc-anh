@@ -10,6 +10,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.test2.ai.CloudAiSyncNotifier
+import com.example.test2.config.RuntimeConfigHolder
 import com.example.test2.data.local.prefs.CloudAiDefaults
 import com.example.test2.data.remote.BatchPhotoItem
 import com.example.test2.ai.LocalActionCardExtractor
@@ -95,10 +96,12 @@ class ScreenshotQueueWorker(
         queueDao.resetHangingProcessingItems()
 
         var processedCount = 0
-        val maxItemsPerRun = 20
+        val runtimeCfg = RuntimeConfigHolder.currentConfig()
+        val batchLimit = runtimeCfg.workerBatchLimit.coerceIn(1, 10)
+        val maxItemsPerRun = runtimeCfg.workerMaxItemsPerRun.coerceIn(4, 100)
 
         while (!isStopped) {
-            val batch = queueDao.claimNextPendingQueueItems(limit = 4)
+            val batch = queueDao.claimNextPendingQueueItems(limit = batchLimit)
             if (batch.isEmpty()) break
             processQueueBatch(batch, queueDao, ftsDao, vectorDao, actionCardDao)
             processedCount += batch.size

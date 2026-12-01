@@ -1,12 +1,18 @@
 package com.example.test2
 
 import android.app.Application
+import androidx.core.os.UserManagerCompat
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.example.test2.config.FirebaseRemoteConfigAdapter
+import com.example.test2.config.RuntimeConfigHolder
+import com.example.test2.data.local.prefs.CloudAiPrefsDataSource
 import com.example.test2.di.AppContainer
 import com.example.test2.di.AppModule
 import com.example.test2.di.AppViewModelFactory
 import com.example.test2.notifications.ScreenshotNotificationHelper
+import com.example.test2.security.AppCheckHolder
+import com.example.test2.security.FirebaseAppCheckTokenProvider
 import com.example.test2.services.AgingJobScheduler
 import com.example.test2.services.ScreenshotDetectionManager
 import com.example.test2.services.ScreenshotJobScheduler
@@ -15,7 +21,11 @@ import com.example.test2.storage.EncryptedPhotoFetcher
 import com.example.test2.storage.VaultImageRequest
 import com.example.test2.storage.VaultImageRequestKeyer
 import com.example.test2.storage.VaultThumbnailStore
+import com.example.test2.telemetry.FirebaseCrashlyticsReporter
+import com.example.test2.telemetry.FirebasePerformanceTracker
+import com.example.test2.telemetry.PerformanceHolder
 import com.example.test2.util.AppLogger
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,6 +98,8 @@ class PhotoApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        initFirebaseTelemetryAndConfig()
+
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             AppLogger.e("PhotoApp", "FATAL CRASH on thread ${thread.name}: ${throwable.message}", throwable)
@@ -104,6 +116,46 @@ class PhotoApp : Application(), ImageLoaderFactory {
 
         // 3. Check for any recent screenshots captured while app was closed
         checkLatestScreenshot()
+    }
+
+    private fun initFirebaseTelemetryAndConfig() {
+        try {
+            if (UserManagerCompat.isUserUnlocked(this)) {
+                FirebaseApp.initializeApp(this)
+            }
+        } catch (_: Throwable) {
+            // Direct Boot or test environment; adapters fail safely below.
+        }
+
+        val crashReporter = FirebaseCrashlyticsReporter().apply {
+            setCollectionEnabled(!BuildConfig.DEBUG)
+            setCustomKey("db_version", com.example.test2.database.AppDatabaseHelper.DATABASE_VERSION.toString())
+        }
+        AppLogger.installCrashReporter(crashReporter)
+
+        PerformanceHolder.install(FirebasePerformanceTracker())
+
+        val appCheckProvider = FirebaseAppCheckTokenProvider().apply {
+            initialize(this@PhotoApp)
+        }
+        AppCheckHolder.install(appCheckProvider)
+
+        val remoteConfigAdapter = FirebaseRemoteConfigAdapter()
+        RuntimeConfigHolder.install(remoteConfigAdapter)
+        remoteConfigAdapter.refreshAsync()
+
+        // Populate non-sensitive diagnostic keys asynchronously without blocking cold start.
+        applicationScope.launch {
+            try {
+                val vaultEnabled = AppModule.provideVaultManager(this@PhotoApp).isVaultEnabled()
+                val cloudReady = CloudAiPrefsDataSource(this@PhotoApp).getConfig().isCloudReady()
+                val isPro = container.repository.accountTier.value.isPro
+                crashReporter.setCustomKey("vault_enabled", vaultEnabled.toString())
+                crashReporter.setCustomKey("cloud_ai_ready", cloudReady.toString())
+                crashReporter.setCustomKey("is_pro", isPro.toString())
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun checkLatestScreenshot() {
