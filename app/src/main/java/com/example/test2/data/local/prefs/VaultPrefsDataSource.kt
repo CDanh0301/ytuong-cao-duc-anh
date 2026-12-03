@@ -67,7 +67,18 @@ class VaultPrefsDataSource(context: Context) {
         prefs.edit().putStringSet(KEY_PENDING_ORIGINAL_REMOVALS, HashSet(uris)).commit()
     }
 
+    /** Public source URI to the name of its encrypted copy. */
+    fun getVaultedCopies(): Map<String, String> =
+        prefs.getStringSet(KEY_VAULTED_COPIES, null).orEmpty()
+            .filter { '|' in it }
+            .associate { it.substringBeforeLast('|') to it.substringAfterLast('|') }
+
+    fun saveVaultedCopies(copies: Map<String, String>) {
+        prefs.edit().putStringSet(KEY_VAULTED_COPIES, copies.mapTo(HashSet()) { "${it.key}|${it.value}" }).commit()
+    }
+
     companion object {
+        private const val KEY_VAULTED_COPIES = "vaulted_copies"
         private const val KEY_PENDING_ORIGINAL_REMOVALS = "pending_original_removals"
         private const val PREF_NAME = "privacy_vault_prefs"
         private const val KEY_VAULT_ENABLED = "is_vault_enabled"

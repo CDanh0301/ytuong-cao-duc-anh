@@ -40,17 +40,27 @@ object TelemetrySanitizer {
             return SanitizedNonFatalException("$cleanTag: $cleanMsg")
         }
         val exName = throwable::class.java.simpleName.ifBlank { "Exception" }
-        val exMsg = sanitize(throwable.message ?: "")
+        // Exception messages come from libraries and servers and may quote user content
+        // (file names, OCR text, response bodies), so only the type and stack trace are sent.
         val combined = buildString {
             append(cleanTag).append(": ")
             if (cleanMsg.isNotBlank()) append(cleanMsg).append(" | ")
             append(exName)
-            if (exMsg.isNotBlank()) append(": ").append(exMsg)
         }
         return SanitizedNonFatalException(combined).apply {
+            stackTrace = throwable.stackTrace
+        }
+    }
+
+    /** Same crash with the same stack traces (including causes), but without any message text. */
+    fun withoutMessages(throwable: Throwable, depth: Int = 0): Throwable {
+        val cause = throwable.cause?.takeIf { it !== throwable && depth < 5 }?.let { withoutMessages(it, depth + 1) }
+        return SanitizedCrashException(throwable::class.java.name, cause).apply {
             stackTrace = throwable.stackTrace
         }
     }
 }
 
 internal class SanitizedNonFatalException(message: String) : RuntimeException(message)
+
+internal class SanitizedCrashException(type: String, cause: Throwable?) : RuntimeException(type, cause)

@@ -42,4 +42,21 @@ class TelemetrySanitizerTest {
         assertTrue(sanitized.message.orEmpty().contains("IllegalStateException"))
         assertTrue(sanitized.stackTrace.contentEquals(original.stackTrace))
     }
+
+    @Test
+    fun `exception messages never reach telemetry but types and stacks do`() {
+        val cause = IllegalArgumentException("Bao cao luong Nguyen Van A.png")
+        val original = IllegalStateException("{\"text\":\"tin nhan rieng tu\"}", cause)
+
+        val nonFatal = TelemetrySanitizer.sanitizeThrowable("Tag", "parse failed", original)
+        assertFalse(nonFatal.message.orEmpty().contains("tin nhan"))
+        assertTrue(nonFatal.message.orEmpty().contains("IllegalStateException"))
+
+        val fatal = TelemetrySanitizer.withoutMessages(original)
+        assertFalse(fatal.stackTraceToString().contains("tin nhan"))
+        assertFalse(fatal.stackTraceToString().contains("Nguyen Van A"))
+        assertTrue(fatal.message.orEmpty().contains("IllegalStateException"))
+        assertTrue(fatal.cause?.message.orEmpty().contains("IllegalArgumentException"))
+        assertTrue(fatal.stackTrace.contentEquals(original.stackTrace))
+    }
 }

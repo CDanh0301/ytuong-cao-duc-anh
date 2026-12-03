@@ -37,14 +37,21 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.app.ActivityCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.test2.data.local.prefs.CloudAiPrefsDataSource
+import com.example.test2.data.local.prefs.PhotoAccessPrefsDataSource
 import com.example.test2.di.AppViewModelFactory
 import com.example.test2.notifications.ScreenshotNotificationHelper
 import com.example.test2.presentation.categories.CategoriesViewModel
@@ -55,6 +62,7 @@ import com.example.test2.presentation.housekeeping.HousekeepingUiEvent
 import com.example.test2.presentation.housekeeping.HousekeepingViewModel
 import com.example.test2.presentation.vault.VaultUiEvent
 import com.example.test2.presentation.vault.VaultViewModel
+import com.example.test2.services.CloudUpgradeWorker
 import com.example.test2.ui.ActionCardIntentHelper
 import com.example.test2.ui.AppTab
 import com.example.test2.ui.PhotoAppViewModel
@@ -63,6 +71,7 @@ import com.example.test2.ui.screens.MediaManagementDialog
 import com.example.test2.ui.screens.AppLockScreen
 import com.example.test2.ui.screens.BatchCategoryPickerDialog
 import com.example.test2.ui.screens.CategoriesScreen
+import com.example.test2.ui.screens.CloudAiConsentDialog
 import com.example.test2.ui.screens.ConfirmDeleteDialog
 import com.example.test2.ui.screens.CreateCategoryDialog
 import com.example.test2.ui.screens.DisableVaultConfirmDialog
@@ -71,6 +80,8 @@ import com.example.test2.ui.screens.HousekeepingScreen
 import com.example.test2.ui.screens.ImageViewerDialog
 import com.example.test2.ui.screens.MultiSelectBottomBar
 import com.example.test2.ui.screens.NoRetroactiveMatchesDialog
+import com.example.test2.ui.screens.PhotoAccessRationaleDialog
+import com.example.test2.ui.screens.PhotoAccessSettingsDialog
 import com.example.test2.ui.screens.PhotoGalleryScreen
 import com.example.test2.ui.screens.PhotoSettingsDialog
 import com.example.test2.ui.screens.PrivacyConsentDialog
@@ -82,6 +93,7 @@ import com.example.test2.ui.screens.SettingsScreen
 import com.example.test2.ui.components.LiquidWaveBottomBar
 import com.example.test2.ui.theme.AppColors
 import com.example.test2.ui.theme.Test2Theme
+import com.example.test2.util.PhotoAccess
 import com.example.test2.widget.PhotoSearchWidgetProvider
 import com.example.test2.widget.PhotoSearchWidgetUpdater
 import com.example.test2.search.QuickSearchActivity
@@ -93,6 +105,9 @@ class MainActivity : FragmentActivity() {
     private val vaultViewModel: VaultViewModel by viewModels { viewModelFactory }
     private val categoriesViewModel: CategoriesViewModel by viewModels { viewModelFactory }
     private val housekeepingViewModel: HousekeepingViewModel by viewModels { viewModelFactory }
+
+    private fun shouldExplainPhotoPermission(): Boolean =
+        ActivityCompat.shouldShowRequestPermissionRationale(this, PhotoAccess.photoPermissions().first())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,6 +129,20 @@ class MainActivity : FragmentActivity() {
                 val vaultState by vaultViewModel.uiState.collectAsState()
                 val categoriesState by categoriesViewModel.uiState.collectAsState()
                 val housekeepingState by housekeepingViewModel.uiState.collectAsState()
+
+                val cloudAiPrefs = remember { CloudAiPrefsDataSource(this@MainActivity) }
+                var cloudAiConsent by remember { mutableStateOf(cloudAiPrefs.hasUserConsent()) }
+                var cloudAiAnswered by remember { mutableStateOf(cloudAiPrefs.hasAnsweredConsent()) }
+                var showCloudAiDialog by remember { mutableStateOf(false) }
+                val privacyPolicyUrl = stringResource(R.string.privacy_policy_url)
+                val openPrivacyPolicy = { SystemBridgeHelper.openUrl(this@MainActivity, privacyPolicyUrl) }
+                val answerCloudAi: (Boolean) -> Unit = { granted ->
+                    cloudAiPrefs.setUserConsent(granted)
+                    cloudAiConsent = granted
+                    cloudAiAnswered = true
+                    showCloudAiDialog = false
+                    if (granted) CloudUpgradeWorker.enqueue(this@MainActivity)
+                }
 
                 LaunchedEffect(galleryState.error) {
                     galleryState.error?.let { msg ->
@@ -186,31 +215,40 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
-                val permissionsToRequest = remember {
-                    val list = mutableListOf<String>()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        list.add(Manifest.permission.READ_MEDIA_IMAGES)
-                        list.add(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    }
-                    list.toTypedArray()
-                }
+                val photoAccessPrefs = remember { PhotoAccessPrefsDataSource(this@MainActivity) }
+                var photoAccess by remember { mutableStateOf(PhotoAccess.current(this@MainActivity)) }
+                var showPhotoRationale by rememberSaveable { mutableStateOf(false) }
+                var showPhotoSettingsDialog by rememberSaveable { mutableStateOf(false) }
+                // Saved so the result is still interpreted correctly after a configuration change.
+                var rationaleBeforeRequest by rememberSaveable { mutableStateOf(false) }
+                val canAskNotifications = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !photoAccessPrefs.notificationsRequested
 
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
-                ) { permissions ->
-                    val storageGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        permissions[Manifest.permission.READ_MEDIA_IMAGES] == true
-                    } else {
-                        permissions[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+                ) {
+                    photoAccess = PhotoAccess.current(this@MainActivity)
+                    viewModel.onPermissionResult(photoAccess != PhotoAccess.NONE)
+                    // No rationale before and after a denial means Android skipped the dialog for good.
+                    if (photoAccess == PhotoAccess.NONE && !rationaleBeforeRequest && !shouldExplainPhotoPermission()) {
+                        showPhotoSettingsDialog = true
                     }
-                    viewModel.onPermissionResult(storageGranted)
+                }
+                val launchPhotoRequest = { includeNotifications: Boolean ->
+                    val permissions = PhotoAccess.photoPermissions().toMutableList()
+                    if (includeNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !photoAccessPrefs.notificationsRequested
+                    ) {
+                        permissions += Manifest.permission.POST_NOTIFICATIONS
+                        photoAccessPrefs.notificationsRequested = true
+                    }
+                    rationaleBeforeRequest = shouldExplainPhotoPermission()
+                    permissionLauncher.launch(permissions.toTypedArray())
                 }
 
                 LaunchedEffect(Unit) {
-                    if (!mainState.hasStoragePermission) {
-                        permissionLauncher.launch(permissionsToRequest)
+                    if (photoAccess == PhotoAccess.NONE && !photoAccessPrefs.rationaleShown) {
+                        showPhotoRationale = true
                     }
                 }
 
@@ -219,6 +257,8 @@ class MainActivity : FragmentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
+                                photoAccess = PhotoAccess.current(this@MainActivity)
+                                viewModel.refreshPhotoAccess()
                                 vaultViewModel.onAppForegroundChanged(true)
                                 if (viewModel.hasStoragePermission.value) {
                                     viewModel.onResumeScan()
@@ -378,7 +418,10 @@ class MainActivity : FragmentActivity() {
                                             accountTier = galleryState.accountTier,
                                             displayMode = galleryState.displayMode,
                                             onDisplayModeChange = { galleryViewModel.setDisplayMode(it) },
-                                            onRequestPermission = { permissionLauncher.launch(permissionsToRequest) },
+                                            isPhotoAccessLimited = photoAccess == PhotoAccess.LIMITED,
+                                            onRequestPermission = { showPhotoRationale = true },
+                                            onSelectMorePhotos = { launchPhotoRequest(false) },
+                                            onOpenAppSettings = { SystemBridgeHelper.openAppSettings(this@MainActivity) },
                                             onPhotoClick = { photo -> galleryViewModel.viewPhoto(photo) },
                                             onToggleFavorite = { photoId -> galleryViewModel.toggleFavorite(photoId) },
                                             onToggleFavoriteFilter = { galleryViewModel.toggleFavoriteFilter() },
@@ -466,7 +509,13 @@ class MainActivity : FragmentActivity() {
                                             },
                                             onOpenQuickSearch = {
                                                 startActivity(Intent(this@MainActivity, QuickSearchActivity::class.java))
-                                            }
+                                            },
+                                            isCloudAiEnabled = cloudAiConsent,
+                                            onToggleCloudAi = { wantOn ->
+                                                if (wantOn) showCloudAiDialog = true else answerCloudAi(false)
+                                            },
+                                            privacyPolicyUrl = privacyPolicyUrl,
+                                            onOpenPrivacyPolicy = openPrivacyPolicy
                                         )
                                     }
                                 }
@@ -589,10 +638,48 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                if (showPhotoRationale) {
+                    PhotoAccessRationaleDialog(
+                        mentionNotifications = canAskNotifications,
+                        onContinue = {
+                            photoAccessPrefs.rationaleShown = true
+                            showPhotoRationale = false
+                            launchPhotoRequest(true)
+                        },
+                        onDismiss = {
+                            photoAccessPrefs.rationaleShown = true
+                            showPhotoRationale = false
+                        }
+                    )
+                }
+
+                if (showPhotoSettingsDialog) {
+                    PhotoAccessSettingsDialog(
+                        onOpenSettings = {
+                            showPhotoSettingsDialog = false
+                            SystemBridgeHelper.openAppSettings(this@MainActivity)
+                        },
+                        onDismiss = { showPhotoSettingsDialog = false }
+                    )
+                }
+
                 if (vaultState.showPrivacyConsentDialog) {
                     PrivacyConsentDialog(
                         onEnableVault = { vaultViewModel.onEnableVault() },
                         onKeepStandard = { vaultViewModel.onKeepStandard() }
+                    )
+                }
+
+                val cloudAiDialogDue = mainState.hasStoragePermission && !cloudAiAnswered &&
+                    !vaultState.showPrivacyConsentDialog && !vaultState.showMediaManagementDialog &&
+                    !vaultState.showEnableVaultScopeDialog && !vaultState.showRequireDeviceLockDialog &&
+                    (!vaultState.isVaultEnabled || vaultState.isAppUnlocked)
+                if (showCloudAiDialog || cloudAiDialogDue) {
+                    CloudAiConsentDialog(
+                        privacyPolicyUrl = privacyPolicyUrl,
+                        onOpenPolicy = openPrivacyPolicy,
+                        onAccept = { answerCloudAi(true) },
+                        onDecline = { answerCloudAi(false) }
                     )
                 }
 

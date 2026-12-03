@@ -82,7 +82,7 @@ class VaultThumbnailStore internal constructor(
             if (plainBytes.isEmpty()) return false
             generateAndEncryptThumbnailFromBytes(plainBytes, encFile)
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "Failed generating encrypted thumbnail for ${encFile.name}", t)
+            AppLogger.w(TAG, "Failed generating encrypted thumbnail", t)
             false
         }
     }
@@ -147,7 +147,7 @@ class VaultThumbnailStore internal constructor(
             }
             thumbFile.exists() && thumbFile.length() > MIN_VALID_THUMB_BYTES
         } catch (t: Throwable) {
-            AppLogger.w(TAG, "Failed encoding encrypted thumbnail for ${targetEncFile.name}", t)
+            AppLogger.w(TAG, "Failed encoding encrypted thumbnail", t)
             false
         } finally {
             oriented?.let { if (!it.isRecycled) it.recycle() }
@@ -168,7 +168,7 @@ class VaultThumbnailStore internal constructor(
                 tempFile.delete()
             }
         } catch (e: Exception) {
-            AppLogger.w(TAG, "Failed deleting thumbnail for $encFilePath", e)
+            AppLogger.w(TAG, "Failed deleting thumbnail", e)
         }
     }
 

@@ -110,7 +110,8 @@ fun CategoriesScreen(
             subtitle = "${categories.size} danh mục",
             kicker = "MemoCap",
             trailingContent = {
-                Button(
+                // Pro is not sold yet: hide the locked button in release builds.
+                if (isPro || com.example.test2.BuildConfig.DEBUG) Button(
                     onClick = {
                         if (isPro) {
                             onCreateCategoryClick()

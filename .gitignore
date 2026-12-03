@@ -16,3 +16,35 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+
+# Build
+build/
+.kotlin/
+*.aab
+*.apk
+*.apks
+/app/release/
+/app/debug/
+*.hprof
+*.log
+
+# IDE / OS
+.idea/
+Thumbs.db
+Desktop.ini
+
+# Secrets
+google-services.json
+*.p12
+*.pem
+*.pepk
+.env
+.env.*
+.dev.vars
+.wrangler/
+
+# Backups / archives
+_backup*/
+*.bak
+*.orig
+/play-store/*.zip

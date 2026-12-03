@@ -1,11 +1,7 @@
 package com.example.test2.di
 
-import android.Manifest
 import android.app.Application
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.example.test2.presentation.categories.CategoriesViewModel
@@ -13,6 +9,7 @@ import com.example.test2.presentation.gallery.GalleryViewModel
 import com.example.test2.presentation.housekeeping.HousekeepingViewModel
 import com.example.test2.presentation.vault.VaultViewModel
 import com.example.test2.ui.PhotoAppViewModel
+import com.example.test2.util.PhotoAccess
 
 /**
  * ViewModelProvider.Factory providing explicit manual DI backed by the Application-scoped
@@ -87,13 +84,7 @@ class AppViewModelFactory(
     }
 
     companion object {
-        fun hasStoragePermission(context: Context): Boolean {
-            val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                Manifest.permission.READ_MEDIA_IMAGES
-            } else {
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            }
-            return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-        }
+        /** True for full access and for Android 14+ "selected photos" access. */
+        fun hasStoragePermission(context: Context): Boolean = PhotoAccess.current(context) != PhotoAccess.NONE
     }
 }

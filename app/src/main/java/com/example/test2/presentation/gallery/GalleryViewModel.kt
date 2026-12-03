@@ -553,7 +553,7 @@ class GalleryViewModel(
                 val result = searchPhotosUseCase(query)
                 semanticMatchScores.value = result.semanticMatchScores
             } catch (e: Exception) {
-                AppLogger.e("GalleryViewModel", "Search failed for '$query'", e)
+                AppLogger.e("GalleryViewModel", "Search failed", e)
                 errorMessage.value = "Tìm kiếm gặp lỗi"
             }
         }

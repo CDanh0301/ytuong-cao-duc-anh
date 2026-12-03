@@ -1,5 +1,7 @@
 package com.example.test2
 
+import com.example.test2.telemetry.TelemetrySanitizer
+import android.util.Log
 import android.app.Application
 import androidx.core.os.UserManagerCompat
 import coil.ImageLoader
@@ -102,8 +104,12 @@ class PhotoApp : Application(), ImageLoaderFactory {
 
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            AppLogger.e("PhotoApp", "FATAL CRASH on thread ${thread.name}: ${throwable.message}", throwable)
-            defaultHandler?.uncaughtException(thread, throwable)
+            AppLogger.d("PhotoApp", "FATAL CRASH: ${Log.getStackTraceString(throwable)}")
+            // Crashlytics records what it receives here, so message text must not reach it.
+            defaultHandler?.uncaughtException(
+                thread,
+                if (BuildConfig.DEBUG) throwable else TelemetrySanitizer.withoutMessages(throwable)
+            )
         }
         ScreenshotNotificationHelper.createNotificationChannel(this)
 

@@ -76,7 +76,8 @@ class AndroidMediaScannerAdapter(
             photos = result.photos,
             folders = result.folders,
             physicalPaths = result.physicalPaths,
-            scanSucceeded = result.scanSucceeded
+            scanSucceeded = result.scanSucceeded,
+            isLimitedAccess = result.isLimitedAccess
         )
     }
 }

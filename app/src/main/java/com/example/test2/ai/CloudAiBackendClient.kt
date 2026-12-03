@@ -196,7 +196,7 @@ object CloudAiBackendClient {
                 )
             } catch (e: Exception) {
                 trace.putAttribute("result_source", "error_fallback")
-                AppLogger.e("CloudAiBackendClient", "Gemini analysis failed for model ${config.modelName}: ${e.message}. Falling back to SmartHeuristicParser.", e)
+                AppLogger.e("CloudAiBackendClient", "Gemini analysis failed for model ${config.modelName}. Falling back to SmartHeuristicParser.", e)
                 // Graceful fallback to on-device heuristic parser
                 SmartHeuristicParser.parse(
                     scrubbedText = scrubbedText,
@@ -314,7 +314,7 @@ object CloudAiBackendClient {
         if (responseCode !in 200..299) {
             val errorStream = conn.errorStream ?: conn.inputStream
             val errorMsg = errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $responseCode"
-            AppLogger.e("CloudAiBackendClient", "Gemini API error ($responseCode) for model $modelName: $errorMsg")
+            AppLogger.e("CloudAiBackendClient", "Gemini API error ($responseCode) for model $modelName")
             if (responseCode == 429) {
                 GeminiRateLimiter.reportRateLimitHit()
             }
@@ -451,7 +451,7 @@ object CloudAiBackendClient {
                 localResults + cloudResults
             } catch (e: Exception) {
                 trace.putAttribute("result_source", "error_fallback")
-                AppLogger.e("CloudAiBackendClient", "Gemini batch analysis failed: ${e.message}", e)
+                AppLogger.e("CloudAiBackendClient", "Gemini batch analysis failed", e)
                 if (e.message?.contains("429") == true) {
                     GeminiRateLimiter.reportRateLimitHit()
                 }
@@ -791,7 +791,7 @@ object CloudAiBackendClient {
             if (responseCode !in 200..299) {
                 val errorStream = conn.errorStream ?: conn.inputStream
                 val errorMsg = errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $responseCode"
-                AppLogger.e("CloudAiBackendClient", "batchEmbedContents failed ($responseCode) for model $modelName: $errorMsg")
+                AppLogger.e("CloudAiBackendClient", "batchEmbedContents failed ($responseCode) for model $modelName")
                 if (responseCode == 429) {
                     GeminiRateLimiter.reportRateLimitHit()
                 }
@@ -828,7 +828,7 @@ object CloudAiBackendClient {
 
             finalResult
         } catch (e: Exception) {
-            AppLogger.e("CloudAiBackendClient", "getBatchEmbeddings exception for model $modelName: ${e.message}", e)
+            AppLogger.e("CloudAiBackendClient", "getBatchEmbeddings exception for model $modelName", e)
             texts.map { null }
         }
     }
@@ -902,7 +902,7 @@ object CloudAiBackendClient {
             if (responseCode !in 200..299) {
                 val errorStream = conn.errorStream ?: conn.inputStream
                 val errorMsg = errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $responseCode"
-                AppLogger.e("CloudAiBackendClient", "getEmbedding failed ($responseCode) for model $modelName: $errorMsg")
+                AppLogger.e("CloudAiBackendClient", "getEmbedding failed ($responseCode) for model $modelName")
                 if (responseCode == 429) {
                     GeminiRateLimiter.reportRateLimitHit()
                 }
@@ -914,7 +914,7 @@ object CloudAiBackendClient {
             val embeddingObj = json.optJSONObject("embedding")
                 ?: json.optJSONArray("embeddings")?.optJSONObject(0)
             if (embeddingObj == null) {
-                AppLogger.e("CloudAiBackendClient", "getEmbedding: Missing 'embedding' object in response: $responseText")
+                AppLogger.e("CloudAiBackendClient", "getEmbedding: Missing 'embedding' object in response")
                 return@withContext null
             }
 
@@ -938,7 +938,7 @@ object CloudAiBackendClient {
             }
             vector
         } catch (e: Exception) {
-            AppLogger.e("CloudAiBackendClient", "getEmbedding exception for model $modelName: ${e.message}", e)
+            AppLogger.e("CloudAiBackendClient", "getEmbedding exception for model $modelName", e)
             null
         }
     }
@@ -1071,7 +1071,7 @@ object CloudAiBackendClient {
             }
             emptyList()
         } catch (e: Exception) {
-            AppLogger.e("CloudAiBackendClient", "verifyCustomCategoryCandidates failed: ${e.message}", e)
+            AppLogger.e("CloudAiBackendClient", "verifyCustomCategoryCandidates failed", e)
             emptyList()
         }
     }

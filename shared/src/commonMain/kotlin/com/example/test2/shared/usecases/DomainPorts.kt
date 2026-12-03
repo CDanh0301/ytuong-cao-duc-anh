@@ -13,7 +13,9 @@ data class DeviceScanOutput(
     val photos: List<Photo>,
     val folders: List<Folder>,
     val physicalPaths: Map<String, String> = emptyMap(),
-    val scanSucceeded: Boolean = true
+    val scanSucceeded: Boolean = true,
+    /** True when the user shared only some photos: a missing photo may still exist on the device. */
+    val isLimitedAccess: Boolean = false
 )
 
 data class MediaStoreDeleteResult(

@@ -301,7 +301,7 @@ object GeminiResponseParser {
                 }
             }
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed parsing batch JSON response: ${e.message}", e)
+            AppLogger.e(TAG, "Failed parsing batch JSON response", e)
         }
 
         // Independent Fallback for any genuinely missing items

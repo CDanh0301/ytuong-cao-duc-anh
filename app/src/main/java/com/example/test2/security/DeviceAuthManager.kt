@@ -1,7 +1,6 @@
 package com.example.test2.security
 
 import android.content.Context
-import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -9,15 +8,8 @@ import androidx.fragment.app.FragmentActivity
 
 object DeviceAuthManager {
 
-    private fun getAuthenticators(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        } else {
-            // Required for API < 30: BIOMETRIC_WEAK is needed for device credentials on Android 10 and lower
-            @Suppress("DEPRECATION")
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        }
-    }
+    private fun getAuthenticators(): Int =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
     /**
      * Checks if the device has biometric hardware, enrolled credentials, or screen lock (PIN/pattern/password).

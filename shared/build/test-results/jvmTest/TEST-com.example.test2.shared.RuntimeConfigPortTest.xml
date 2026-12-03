@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="RuntimeConfigPortTest[jvm]" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-01T04:10:04.486Z" hostname="VSF-0113Z4-L" time="0.005">
-  <properties/>
-  <testcase name="testRepositoryReactsToRuntimeConfigPortTierUpdates[jvm]" classname="com.example.test2.shared.RuntimeConfigPortTest" time="0.005"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

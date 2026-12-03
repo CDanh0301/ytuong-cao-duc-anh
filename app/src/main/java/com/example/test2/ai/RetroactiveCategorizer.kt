@@ -333,7 +333,7 @@ object RetroactiveCategorizer {
                     }
                 }
             } catch (e: Exception) {
-                AppLogger.w("RetroactiveCategorizer", "Neural vector search failed: ${e.message}", e)
+                AppLogger.w("RetroactiveCategorizer", "Neural vector search failed", e)
             }
         }
 
@@ -355,7 +355,7 @@ object RetroactiveCategorizer {
                     }
                 }
             } catch (e: Exception) {
-                AppLogger.w("RetroactiveCategorizer", "On-device vector search failed: ${e.message}", e)
+                AppLogger.w("RetroactiveCategorizer", "On-device vector search failed", e)
             }
         }
 
@@ -480,7 +480,7 @@ object RetroactiveCategorizer {
                         matchedIds.addAll(aiVerifiedIds)
                     }
                 } catch (e: Exception) {
-                    AppLogger.w("RetroactiveCategorizer", "AI candidate verification fallback to Heuristics: ${e.message}", e)
+                    AppLogger.w("RetroactiveCategorizer", "AI candidate verification fallback to Heuristics", e)
                     fallbackVerifyWithSmartHeuristic(category, cloudCandidateSnippets, unassignedPhotos, matchedIds, visualLabelsByPhotoId)
                 }
             } else {

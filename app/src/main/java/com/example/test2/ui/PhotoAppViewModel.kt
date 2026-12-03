@@ -158,7 +158,7 @@ class PhotoAppViewModel(
             val cardType = try {
                 ActionCardType.valueOf(widgetActionCardName)
             } catch (e: IllegalArgumentException) {
-                AppLogger.w("PhotoAppViewModel", "Unknown action card extra: $widgetActionCardName", e)
+                AppLogger.w("PhotoAppViewModel", "Unknown action card extra:", e)
                 null
             }
             if (cardType != null) {
@@ -180,6 +180,12 @@ class PhotoAppViewModel(
                 repository.setActionCardFilter(type, matchingIds)
             }
         }
+    }
+
+    /** Picks up permission changes made outside the app, e.g. in system Settings. */
+    fun refreshPhotoAccess() {
+        val granted = AppViewModelFactory.hasStoragePermission(getApplication())
+        if (granted != navigationState.hasStoragePermission.value) onPermissionResult(granted)
     }
 
     fun onPermissionResult(granted: Boolean) {

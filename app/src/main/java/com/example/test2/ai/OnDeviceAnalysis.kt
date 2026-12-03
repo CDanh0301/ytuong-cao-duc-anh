@@ -34,7 +34,7 @@ object OnDeviceAnalysis {
     ): AnalysisResult? = withContext(Dispatchers.IO) {
         val decoded = ImageDecoder.decode(context, filePath)
         if (decoded == null) {
-            AppLogger.e("OnDeviceAnalysis", "decode returned null for photoId=$photoId, filePath=$filePath")
+            AppLogger.e("OnDeviceAnalysis", "decode returned null")
             return@withContext null
         }
 

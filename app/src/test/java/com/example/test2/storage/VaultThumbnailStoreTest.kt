@@ -13,6 +13,17 @@ import java.nio.file.Files
 
 class VaultThumbnailStoreTest {
 
+    @org.junit.Before
+    fun useTestKey() {
+        com.example.test2.storage.LocalCryptoManager.masterKeyOverrideForTests =
+            javax.crypto.spec.SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+    }
+
+    @org.junit.After
+    fun clearTestKey() {
+        com.example.test2.storage.LocalCryptoManager.masterKeyOverrideForTests = null
+    }
+
     @Test
     fun testThumbnailPathIsolationAndCleanup() = runBlocking {
         val rootDir = Files.createTempDirectory("vault_thumb_test").toFile().apply { deleteOnExit() }

@@ -745,4 +745,45 @@ class PhotoRepositoryTest {
         assertEquals(setOf("cat_events"), afterManualRescan.categoryIds)
         assertFalse(afterManualRescan.isCategoryUserModified)
     }
+
+    @Test
+    fun limitedAccessSetsUnseenPhotosAsideAndBringsThemBackUnchanged() = kotlinx.coroutines.test.runTest {
+        val driver = InMemoryPersistenceDriver()
+        val repo = PhotoRepository(driver, backgroundScope)
+        repo.awaitInitialLoad()
+        fun photo(n: Int) = com.example.test2.shared.models.Photo(
+            id = "device_$n",
+            fileName = "Screenshot_$n.png",
+            filePath = "content://media/external/images/media/$n",
+            title = "Screenshot $n",
+            folderId = "folder_screenshots",
+            dateAdded = n * 1000L,
+            isScreenshot = true
+        )
+        val all = listOf(photo(1), photo(2))
+        repo.syncDevicePhotos(all, emptyList())
+        repo.toggleFavorite("device_1")
+        repo.assignPhotosToCategory(listOf("device_1"), "cat_tobuy")
+        val before = repo.photos.value
+
+        assertEquals(emptyList(), repo.syncDevicePhotos(listOf(photo(2)), emptyList(), isLimitedAccess = true))
+        assertEquals(listOf("device_2"), repo.photos.value.map { it.id })
+        assertEquals(setOf("device_1"), repo.hiddenPhotoIds)
+        testScheduler.advanceUntilIdle()
+
+        // Survives an app restart and repeated limited scans.
+        val reopened = PhotoRepository(driver, backgroundScope)
+        reopened.awaitInitialLoad()
+        reopened.syncDevicePhotos(listOf(photo(2)), emptyList(), isLimitedAccess = true)
+        assertEquals(setOf("device_1"), reopened.hiddenPhotoIds)
+
+        assertEquals(emptyList(), reopened.syncDevicePhotos(all, emptyList()))
+        assertEquals(before, reopened.photos.value)
+        assertEquals(emptySet(), reopened.hiddenPhotoIds)
+
+        // With full access a hidden photo that is really gone is reported for cleanup.
+        reopened.syncDevicePhotos(listOf(photo(2)), emptyList(), isLimitedAccess = true)
+        assertEquals(listOf("device_1"), reopened.syncDevicePhotos(listOf(photo(2)), emptyList()).map { it.id })
+        assertEquals(emptySet(), reopened.hiddenPhotoIds)
+    }
 }

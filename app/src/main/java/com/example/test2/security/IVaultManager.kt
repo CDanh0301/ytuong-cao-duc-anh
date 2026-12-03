@@ -65,6 +65,16 @@ interface IVaultManager {
     fun isInternalEvicting(): Boolean
     fun hasRemainingEncryptedFiles(): Boolean
 
+    /**
+     * Deletes encrypted files that nothing references and whose content is proven identical to a
+     * copy that stays available (a referenced vault file or a public photo). Anything else is kept.
+     */
+    suspend fun removeDuplicateCopies(referencedPaths: Set<String>): Int
+
+    /** The encrypted copy already made from [sourceUriString], or null. Never creates one. */
+    suspend fun findVaultedCopy(sourceUriString: String): VaultResult?
+
+    /** Encrypts a photo once: asking again for the same unchanged source returns the existing copy. */
     suspend fun vaultAndEvictScreenshot(
         sourceUriString: String?,
         sourcePath: String,

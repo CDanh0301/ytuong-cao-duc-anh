@@ -177,7 +177,8 @@ class AppContainer(
         processingCoordinator = processingCoordinator,
         scanDevicePhotosUseCase = scanDevicePhotosUseCase,
         searchPhotosUseCase = searchPhotosUseCase,
-        widgetPort = widgetPort
+        widgetPort = widgetPort,
+        vaultManager = vaultManager
     )
 
     val vaultActionCoordinator = VaultActionCoordinator(

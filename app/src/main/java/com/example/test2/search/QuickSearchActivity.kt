@@ -138,6 +138,7 @@ class QuickSearchActivity : FragmentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
+                                viewModel.refreshPhotoAccess()
                                 if (viewModel.hasStoragePermission.value) {
                                     viewModel.onResumeScan()
                                     viewModel.ensureVectorsIndexed()

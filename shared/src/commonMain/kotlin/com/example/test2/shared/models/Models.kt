@@ -123,5 +123,7 @@ data class AppData(
     val folders: List<Folder> = emptyList(),
     val categories: List<Category> = emptyList(),
     val accountTier: UserAccountTier = UserAccountTier(),
-    val agingSettings: AgingSettings = AgingSettings()
+    val agingSettings: AgingSettings = AgingSettings(),
+    /** Photos the user stopped sharing (limited access), kept so nothing is lost if shared again. */
+    val hiddenPhotos: List<Photo> = emptyList()
 )

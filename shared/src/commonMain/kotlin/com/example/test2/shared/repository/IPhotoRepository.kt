@@ -71,7 +71,18 @@ interface IPhotoRepository {
     fun setCategoryRetentionRule(categoryId: String, retentionDays: Int)
 
     fun batchDeletePhotos(photoIds: List<String>): List<Photo>
-    fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>): List<Photo>
+    /** Photos known to the app but currently not shared with it (limited access). */
+    val hiddenPhotoIds: Set<String>
+
+    /**
+     * Returns the photos that no longer exist. With [isLimitedAccess] an unseen photo may only be
+     * unshared, so it is set aside with its metadata instead and comes back when shared again.
+     */
+    fun syncDevicePhotos(
+        scannedPhotos: List<Photo>,
+        scannedFolders: List<Folder>,
+        isLimitedAccess: Boolean = false
+    ): List<Photo>
 
     fun toggleFavorite(photoId: String): Boolean
     fun setPhotosFavorite(photoIds: Collection<String>, isFavorite: Boolean): Int

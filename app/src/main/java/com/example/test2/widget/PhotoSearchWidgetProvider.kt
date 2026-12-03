@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.RemoteViews
 import com.example.test2.MainActivity
 import com.example.test2.R
+import com.example.test2.data.local.prefs.PhotoAccessPrefsDataSource
 import com.example.test2.data.local.prefs.WidgetPrefsDataSource
 import com.example.test2.di.AppModule
 import com.example.test2.search.QuickSearchActivity
@@ -64,7 +65,9 @@ class PhotoSearchWidgetProvider : AppWidgetProvider() {
             val dbHelper = AppModule.provideAppDatabaseHelper(context)
             val actionCardDao = AppModule.provideActionCardDao(dbHelper)
             val vaultManager = AppModule.provideVaultManager(context)
-            val counts = actionCardDao.getActionCardsPhotoCountByType()
+            val counts = actionCardDao.getActionCardsPhotoCountByType(
+                PhotoAccessPrefsDataSource(context).getHiddenPhotoIds()
+            )
             val isVaultEnabled = vaultManager.isVaultEnabled()
 
             val widgetPrefs = WidgetPrefsDataSource(context)
@@ -243,7 +246,6 @@ object PhotoSearchWidgetUpdater {
     }
 
     fun requestPinWidget(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return try {
             val appWidgetManager = AppWidgetManager.getInstance(context) ?: return false
             if (!appWidgetManager.isRequestPinAppWidgetSupported) return false

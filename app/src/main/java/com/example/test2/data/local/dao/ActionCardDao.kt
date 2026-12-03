@@ -15,6 +15,16 @@ interface ActionCardDao {
 
     fun getActionCardsPhotoCountByType(): Map<ActionCardType, Int>
 
+    /** Counts per type without [excludedPhotoIds] (photos not shared with the app right now). */
+    fun getActionCardsPhotoCountByType(excludedPhotoIds: Set<String>): Map<ActionCardType, Int> =
+        if (excludedPhotoIds.isEmpty()) {
+            getActionCardsPhotoCountByType()
+        } else {
+            getActionCardsPhotoCountByType().mapValues { (type, _) ->
+                (getPhotoIdsByActionCardType(type) - excludedPhotoIds).size
+            }
+        }
+
     fun deleteActionCardsForPhoto(photoId: String): Boolean
 
     fun cleanOrphanedActionCards(validPhotoIds: Set<String>? = null)

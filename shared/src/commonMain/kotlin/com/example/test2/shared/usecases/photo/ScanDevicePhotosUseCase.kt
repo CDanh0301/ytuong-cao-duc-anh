@@ -70,7 +70,11 @@ class ScanDevicePhotosUseCase(
             scanResult.photos
         }
 
-        val removedPhotos = repository.syncDevicePhotos(processedPhotos, scanResult.folders)
+        val removedPhotos = repository.syncDevicePhotos(
+            processedPhotos,
+            scanResult.folders,
+            isLimitedAccess = scanResult.isLimitedAccess
+        )
         for (removed in removedPhotos) {
             storageCleaner?.purgePhotoData(removed.id)
         }

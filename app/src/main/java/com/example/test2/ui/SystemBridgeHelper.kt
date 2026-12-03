@@ -1,6 +1,5 @@
 package com.example.test2.ui
 
-import android.app.RecoverableSecurityException
 import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
@@ -50,18 +49,7 @@ object SystemBridgeHelper {
         if (uris.isEmpty()) return null
 
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                MediaStore.createDeleteRequest(activity.contentResolver, uris).intentSender
-            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                try {
-                    activity.contentResolver.delete(uris.first(), null, null)
-                    null
-                } catch (rse: RecoverableSecurityException) {
-                    rse.userAction.actionIntent.intentSender
-                }
-            } else {
-                null
-            }
+            MediaStore.createDeleteRequest(activity.contentResolver, uris).intentSender
         } catch (e: Exception) {
             AppLogger.w("SystemBridgeHelper", "Failed creating MediaStore delete request", e)
             null
@@ -90,6 +78,27 @@ object SystemBridgeHelper {
             } catch (inner: Exception) {
                 AppLogger.w("SystemBridgeHelper", "Failed to open app details settings", inner)
             }
+        }
+    }
+
+    fun openAppSettings(activity: FragmentActivity) {
+        try {
+            activity.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", activity.packageName, null)
+                )
+            )
+        } catch (e: Exception) {
+            AppLogger.w("SystemBridgeHelper", "Failed to open app settings", e)
+        }
+    }
+
+    fun openUrl(activity: FragmentActivity, url: String) {
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            AppLogger.w("SystemBridgeHelper", "Failed to open URL", e)
         }
     }
 

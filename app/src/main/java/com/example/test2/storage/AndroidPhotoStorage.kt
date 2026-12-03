@@ -1,10 +1,7 @@
 package com.example.test2.storage
 
-import android.app.RecoverableSecurityException
 import android.content.Context
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import com.example.test2.shared.repository.PersistenceDriver
 import com.example.test2.shared.usecases.MediaStoreDeleteResult
@@ -32,6 +29,13 @@ class AndroidFilePersistenceDriver(private val context: Context) : PersistenceDr
                 return@withContext String(plainBytes, Charsets.UTF_8)
             } catch (e: Exception) {
                 AppLogger.w("AndroidPersistence", "Failed to decrypt metadata file", e)
+                // The next save replaces this file: keep a copy so nothing is lost for good.
+                try {
+                    val backup = File(context.filesDir, "photo_manager_metadata.json.enc.bak")
+                    if (!backup.exists()) encryptedDataFile.copyTo(backup)
+                } catch (copyError: Exception) {
+                    AppLogger.w("AndroidPersistence", "Failed to keep unreadable metadata file", copyError)
+                }
             }
         }
         // 2. Fallback to legacy unencrypted file
@@ -93,7 +97,7 @@ class AndroidPhotoStorage(private val context: Context) {
             try {
                 thumbnailStore.generateThumbnailFromEncryptedFile(targetFile)
             } catch (e: Exception) {
-                AppLogger.w("AndroidPhotoStorage", "Thumbnail pre-generation skipped for $uniqueName", e)
+                AppLogger.w("AndroidPhotoStorage", "Thumbnail pre-generation skipped", e)
             }
 
             StoredImageResult(
@@ -117,19 +121,18 @@ class AndroidPhotoStorage(private val context: Context) {
                 true
             }
         } catch (e: Exception) {
-            AppLogger.w("AndroidPhotoStorage", "Failed to delete physical file: $filePath", e)
+            AppLogger.w("AndroidPhotoStorage", "Failed to delete physical file:", e)
             false
         }
     }
 
     suspend fun requiresPlatformDeleteConsent(uriStrings: List<String>): Boolean = withContext(Dispatchers.IO) {
         if (uriStrings.isEmpty()) return@withContext false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext false
         uriStrings.any { uriStr ->
             try {
                 existsInMediaStore(Uri.parse(uriStr))
             } catch (e: Exception) {
-                AppLogger.w("AndroidPhotoStorage", "Failed checking URI existence: $uriStr", e)
+                AppLogger.w("AndroidPhotoStorage", "Failed checking URI existence:", e)
                 false
             }
         }
@@ -138,104 +141,39 @@ class AndroidPhotoStorage(private val context: Context) {
     suspend fun deleteMediaStoreItems(uriStrings: List<String>): MediaStoreDeleteResult = withContext(Dispatchers.IO) {
         if (uriStrings.isEmpty()) return@withContext MediaStoreDeleteResult()
 
-        val deletedUris = mutableListOf<String>()
         val missingUris = mutableListOf<String>()
         val consentRequiredUris = mutableListOf<String>()
         val failedUris = mutableListOf<String>()
 
-        val requiresScopedConsentOnRPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-
         for (uriStr in uriStrings.distinct()) {
             try {
                 val uri = Uri.parse(uriStr)
-                val lookup = queryMediaStoreEntry(uri)
-                if (!lookup.exists) {
+                if (!existsInMediaStore(uri)) {
                     missingUris.add(uriStr)
                     continue
                 }
 
-                if (requiresScopedConsentOnRPlus) {
-                    consentRequiredUris.add(uriStr)
-                    continue
-                }
-
-                var deleted = false
-                var deletedRows = 0
-                try {
-                    deletedRows = context.contentResolver.delete(uri, null, null)
-                    if (deletedRows > 0) {
-                        deleted = true
-                    }
-                } catch (e: SecurityException) {
-                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
-                        consentRequiredUris.add(uriStr)
-                        continue
-                    }
-                    AppLogger.w("AndroidPhotoStorage", "contentResolver.delete denied for $uriStr", e)
-                }
-
-                val physicalPath = lookup.physicalPath
-                if (!deleted && !physicalPath.isNullOrBlank()) {
-                    val file = File(physicalPath)
-                    if (!file.exists() || file.delete()) {
-                        deleted = true
-                        if (deletedRows <= 0) {
-                            try {
-                                MediaScannerConnection.scanFile(context, arrayOf(physicalPath), null) { _, _ -> }
-                            } catch (e: Exception) {
-                                AppLogger.w("AndroidPhotoStorage", "MediaScannerConnection.scanFile failed for $physicalPath", e)
-                            }
-                        }
-                    }
-                }
-
-                if (deleted) {
-                    deletedUris.add(uriStr)
-                } else {
-                    failedUris.add(uriStr)
-                }
+                // Scoped storage: the system always asks the user before deleting shared media.
+                consentRequiredUris.add(uriStr)
             } catch (e: Exception) {
-                AppLogger.w("AndroidPhotoStorage", "Failed deleting MediaStore URI $uriStr", e)
+                AppLogger.w("AndroidPhotoStorage", "Failed deleting MediaStore URI", e)
                 failedUris.add(uriStr)
             }
         }
 
-        if (deletedUris.isNotEmpty()) {
-            try {
-                context.contentResolver.notifyChange(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null)
-            } catch (e: Exception) {
-                AppLogger.w("AndroidPhotoStorage", "notifyChange failed after MediaStore delete", e)
-            }
-        }
-
         MediaStoreDeleteResult(
-            deletedUris = deletedUris,
             missingUris = missingUris,
             consentRequiredUris = consentRequiredUris,
             failedUris = failedUris
         )
     }
 
-    private data class MediaEntryLookup(val exists: Boolean, val physicalPath: String?)
-
-    private fun existsInMediaStore(uri: Uri): Boolean = queryMediaStoreEntry(uri).exists
-
-    private fun queryMediaStoreEntry(uri: Uri): MediaEntryLookup {
-        val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATA)
-        return try {
-            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst()) {
-                    MediaEntryLookup(exists = false, physicalPath = null)
-                } else {
-                    val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
-                    val path = if (dataCol >= 0) cursor.getString(dataCol) else null
-                    MediaEntryLookup(exists = true, physicalPath = path)
-                }
-            } ?: MediaEntryLookup(exists = false, physicalPath = null)
-        } catch (e: Exception) {
-            AppLogger.w("AndroidPhotoStorage", "Query failed for URI $uri", e)
-            MediaEntryLookup(exists = false, physicalPath = null)
-        }
+    private fun existsInMediaStore(uri: Uri): Boolean = try {
+        context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), null, null, null)
+            ?.use { it.moveToFirst() } ?: false
+    } catch (e: Exception) {
+        AppLogger.w("AndroidPhotoStorage", "MediaStore query failed", e)
+        false
     }
 }
 

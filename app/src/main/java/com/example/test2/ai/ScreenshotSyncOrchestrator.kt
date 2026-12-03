@@ -4,8 +4,10 @@ import android.content.Context
 import com.example.test2.data.local.dao.ActionCardDao
 import com.example.test2.data.local.dao.FtsSearchDao
 import com.example.test2.data.local.dao.ScreenshotQueueDao
+import com.example.test2.data.local.prefs.PhotoAccessPrefsDataSource
 import com.example.test2.database.ProcessedScreenshotRecord
 import com.example.test2.database.QueueStatus
+import com.example.test2.security.IVaultManager
 import com.example.test2.services.ScreenshotQueueWorker
 import com.example.test2.shared.models.ActionCardType
 import com.example.test2.shared.models.Photo
@@ -15,6 +17,7 @@ import com.example.test2.shared.usecases.WidgetPort
 import com.example.test2.shared.usecases.photo.ScanDevicePhotosUseCase
 import com.example.test2.shared.usecases.search.SearchPhotosUseCase
 import com.example.test2.storage.isEncryptedPath
+import com.example.test2.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,9 +43,12 @@ class ScreenshotSyncOrchestrator(
     private val processingCoordinator: PhotoProcessingCoordinator,
     private val scanDevicePhotosUseCase: ScanDevicePhotosUseCase,
     private val searchPhotosUseCase: SearchPhotosUseCase,
-    private val widgetPort: WidgetPort
+    private val widgetPort: WidgetPort,
+    private val vaultManager: IVaultManager
 ) {
     private val appContext = context.applicationContext
+    private val photoAccessPrefs = PhotoAccessPrefsDataSource(appContext)
+    private val duplicateCheckDone = AtomicBoolean(false)
     private val hasPendingScanRequest = AtomicBoolean(false)
     private var onDeviceTriageJob: Job? = null
 
@@ -65,7 +71,10 @@ class ScreenshotSyncOrchestrator(
 
     suspend fun refreshActionCardCounts() = withContext(Dispatchers.IO) {
         actionCardDao.cleanOrphanedActionCards()
-        val counts = actionCardDao.getActionCardsPhotoCountByType()
+        repository.awaitInitialLoad()
+        val hiddenIds = repository.hiddenPhotoIds
+        photoAccessPrefs.setHiddenPhotoIds(hiddenIds)
+        val counts = actionCardDao.getActionCardsPhotoCountByType(hiddenIds)
         _actionCardPhotoCounts.value = counts
         widgetPort.cacheIsProAndUpdate(repository.accountTier.value.isPro)
     }
@@ -237,10 +246,41 @@ class ScreenshotSyncOrchestrator(
         updateScanningState()
         if (scanResult.scanSucceeded) {
             syncCompletedScreenshotsFromDb()
+            removeDuplicateVaultCopies()
             ensureVectorsIndexed(forceReindex = false)
             if (repository.photos.value.isNotEmpty()) {
                 launchOnDeviceTriage(scope)
             }
+        }
+    }
+
+    /** Once per process: cleans up extra encrypted copies left behind by earlier versions. */
+    private suspend fun removeDuplicateVaultCopies() = withContext(Dispatchers.IO) {
+        if (!duplicateCheckDone.compareAndSet(false, true)) return@withContext
+        try {
+            val photos = repository.photos.value
+            val vaultedPaths = photos.filter { it.filePath.isEncryptedPath() }.associate { it.id to it.filePath }
+            val records = queueDao.getAllCompletedOrVaultedScreenshots().filter { it.filePath.isEncryptedPath() }
+            // A record may still point at the extra copy: make it follow the copy the gallery uses.
+            for (record in records) {
+                val galleryPath = vaultedPaths[record.photoId] ?: continue
+                if (record.filePath != galleryPath && File(galleryPath).exists()) {
+                    queueDao.syncVaultedPathToQueue(
+                        photoId = record.photoId,
+                        newFilePath = galleryPath,
+                        dateAdded = record.dateAdded,
+                        photoTitle = record.photoTitle,
+                        originalFileName = record.originalFileName
+                    )
+                }
+            }
+            val referenced = vaultedPaths.values +
+                queueDao.getAllCompletedOrVaultedScreenshots().map { it.filePath }.filter { it.isEncryptedPath() }
+            vaultManager.removeDuplicateCopies(referenced.toSet())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("ScreenshotSync", "Duplicate vault copy check failed", e)
         }
     }
 

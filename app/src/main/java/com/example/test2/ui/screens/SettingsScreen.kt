@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Widgets
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -63,6 +62,10 @@ fun SettingsScreen(
     onRequestRestorePhotos: () -> Unit,
     onPinWidget: () -> Unit,
     onOpenQuickSearch: () -> Unit,
+    isCloudAiEnabled: Boolean,
+    onToggleCloudAi: (Boolean) -> Unit,
+    privacyPolicyUrl: String,
+    onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -96,6 +99,16 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
+        item {
+            CloudAiSettingsCard(
+                enabled = isCloudAiEnabled,
+                onToggle = onToggleCloudAi,
+                privacyPolicyUrl = privacyPolicyUrl,
+                onOpenPolicy = onOpenPrivacyPolicy
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
         if (isVaultEnabled || protectedPhotosCount > 0) {
             item {
                 VaultRestoreWarningCard(
@@ -120,43 +133,6 @@ fun SettingsScreen(
 private fun AccountTierCard(
     accountTier: UserAccountTier
 ) {
-    var showProDevelopingDialog by remember { mutableStateOf(false) }
-
-    if (showProDevelopingDialog) {
-        AlertDialog(
-            onDismissRequest = { showProDevelopingDialog = false },
-            containerColor = AppColors.SurfaceAlabaster,
-            title = {
-                Text(
-                    text = "Nâng cấp lên Pro",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = AppColors.DeepPineText
-                )
-            },
-            text = {
-                Text(
-                    text = "Chức năng này đang được phát triển.",
-                    fontSize = 14.sp,
-                    color = AppColors.WarmTaupeText,
-                    lineHeight = 20.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showProDevelopingDialog = false },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppColors.ForestTeal,
-                        contentColor = AppColors.SurfaceAlabaster
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(text = "Đã hiểu", fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -221,26 +197,7 @@ private fun AccountTierCard(
                     }
                 }
 
-                if (!accountTier.isPro) {
-                    Button(
-                        onClick = { showProDevelopingDialog = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AppColors.ForestTeal,
-                            contentColor = AppColors.SurfaceAlabaster
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Text(
-                            text = "Nâng cấp lên Pro",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                } else {
+                if (accountTier.isPro) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = AppColors.ForestTeal.copy(alpha = 0.14f)
@@ -453,7 +410,7 @@ private fun VaultRestoreWarningCard(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = "• Khi Két bật, ảnh được mã hóa và lưu tại bộ nhớ riêng của ứng dụng để bảo vệ quyền riêng tư tuyệt đối.",
+                    text = "• Khi Két bật, ảnh được mã hóa và lưu tại bộ nhớ riêng của ứng dụng để các ứng dụng khác không mở được.",
                     fontSize = 12.sp,
                     color = AppColors.OchreGoldDark,
                     lineHeight = 17.sp

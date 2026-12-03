@@ -2,12 +2,12 @@ package com.example.test2.storage
 
 import android.content.ContentUris
 import android.content.Context
-import android.os.Build
 import android.provider.MediaStore
 import com.example.test2.shared.models.Folder
 import com.example.test2.shared.models.Photo
 import com.example.test2.shared.models.PhotoComparators
 import com.example.test2.util.AppLogger
+import com.example.test2.util.PhotoAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -15,7 +15,8 @@ data class DeviceScanResult(
     val photos: List<Photo>,
     val folders: List<Folder>,
     val physicalPaths: Map<String, String> = emptyMap(),
-    val scanSucceeded: Boolean = true
+    val scanSucceeded: Boolean = true,
+    val isLimitedAccess: Boolean = false
 )
 
 class DeviceMediaScanner(private val context: Context) {
@@ -50,14 +51,13 @@ class DeviceMediaScanner(private val context: Context) {
             add(MediaStore.Images.Media.SIZE)
             add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             add(MediaStore.Images.Media.DATA)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                add(MediaStore.MediaColumns.IS_TRASHED)
-                add(MediaStore.MediaColumns.IS_PENDING)
-            }
+            add(MediaStore.MediaColumns.IS_TRASHED)
+            add(MediaStore.MediaColumns.IS_PENDING)
         }.toTypedArray()
 
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
         var scanSucceeded = false
+        val isLimitedAccess = PhotoAccess.current(context) == PhotoAccess.LIMITED
 
         try {
             val query = context.contentResolver.query(
@@ -81,12 +81,8 @@ class DeviceMediaScanner(private val context: Context) {
                 val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
                 val bucketColumn = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 val dataColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
-                val trashedColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
-                } else -1
-                val pendingColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
-                } else -1
+                val trashedColumn = cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                val pendingColumn = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
 
                 while (cursor.moveToNext()) {
                     if (trashedColumn >= 0 && cursor.getInt(trashedColumn) == 1) continue
@@ -185,7 +181,7 @@ class DeviceMediaScanner(private val context: Context) {
             photos = photos.sortedWith(PhotoComparators.chronologicalDescComparator),
             folders = folders,
             physicalPaths = physicalPaths,
-            scanSucceeded = scanSucceeded
+            scanSucceeded = scanSucceeded, isLimitedAccess = isLimitedAccess
         )
     }
 

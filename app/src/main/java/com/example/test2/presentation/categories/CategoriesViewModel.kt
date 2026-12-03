@@ -143,7 +143,7 @@ class CategoriesViewModel(
             try {
                 renameCategoryUseCase(categoryId, newName, colorHex, iconName)
             } catch (e: Exception) {
-                AppLogger.e("CategoriesViewModel", "Failed to rename category $categoryId", e)
+                AppLogger.e("CategoriesViewModel", "Failed to rename category", e)
                 errorMessage.value = "Không thể cập nhật danh mục"
             }
         }
@@ -155,7 +155,7 @@ class CategoriesViewModel(
             try {
                 deleteCategoryUseCase.deleteAndReindex(categoryId)
             } catch (e: Exception) {
-                AppLogger.e("CategoriesViewModel", "Failed to delete category $categoryId", e)
+                AppLogger.e("CategoriesViewModel", "Failed to delete category", e)
                 errorMessage.value = "Không thể xóa danh mục"
             }
         }
@@ -183,7 +183,7 @@ class CategoriesViewModel(
                     onNoMatchesFound?.invoke()
                 }
             } catch (e: Exception) {
-                AppLogger.e("CategoriesViewModel", "Retroactive scan failed for ${category.name}", e)
+                AppLogger.e("CategoriesViewModel", "Retroactive scan failed", e)
                 errorMessage.value = "Quét danh mục tự động thất bại"
             } finally {
                 retroactiveScanningCategory.value = null
@@ -198,7 +198,7 @@ class CategoriesViewModel(
             try {
                 retroactiveCategoryUseCase.applyCategory(prompt.matchingPhotoIds, prompt.category)
             } catch (e: Exception) {
-                AppLogger.e("CategoriesViewModel", "Failed applying category ${prompt.category.name}", e)
+                AppLogger.e("CategoriesViewModel", "Failed applying category", e)
                 errorMessage.value = "Không thể gán danh mục tự động"
             }
         }

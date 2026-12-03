@@ -2,6 +2,7 @@ package com.example.test2.storage
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.annotation.VisibleForTesting
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -11,8 +12,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.Cipher
@@ -56,14 +62,13 @@ object LocalCryptoManager {
     @Volatile
     private var cachedMasterKey: SecretKey? = null
 
-    // Deterministic fallback key for JVM unit tests where AndroidKeyStore is not mocked
-    private val fallbackKey: SecretKey by lazy {
-        val testSeed = "AntigravityOfflineSecuritySeed2026_KeyStoreFallback".toByteArray(Charsets.UTF_8)
-        val keyBytes = ByteArray(32) { i -> testSeed[i % testSeed.size] }
-        SecretKeySpec(keyBytes, "AES")
-    }
+    /** Set only by JVM unit tests, where AndroidKeyStore does not exist. Never set in the app. */
+    @VisibleForTesting
+    @Volatile
+    internal var masterKeyOverrideForTests: SecretKey? = null
 
     private fun getSecretKey(forceReload: Boolean = false): SecretKey {
+        masterKeyOverrideForTests?.let { return it }
         if (!forceReload) {
             cachedMasterKey?.let { return it }
         }
@@ -83,28 +88,24 @@ object LocalCryptoManager {
         }
     }
 
+    /** Throws when AndroidKeyStore is unavailable: data is never encrypted with a weaker key. */
     private fun loadOrGenerateMasterKey(): SecretKey {
-        return try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (!keyStore.containsAlias(KEY_ALIAS)) {
-                val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-                val spec = KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
-                keyGenerator.init(spec)
-                keyGenerator.generateKey()
-            } else {
-                (keyStore.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
-            }
-        } catch (_: Exception) {
-            // Secure fallback when running in JVM unit testing environment
-            fallbackKey
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            return keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+                ?: throw KeyStoreException("Master key entry is unreadable")
         }
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
     }
 
     private inline fun <T> withMasterKeyRetry(block: (SecretKey) -> T): T {
@@ -306,32 +307,117 @@ object LocalCryptoManager {
         if (!sourceFile.exists()) {
             throw java.io.FileNotFoundException("File not found: ${sourceFile.absolutePath}")
         }
+        val (input, cipher) = openWithCipher(sourceFile)
+        return if (cipher == null) input else CipherInputStream(input, cipher)
+    }
+
+    /** Positions the stream at the ciphertext. The cipher is null when the file is not encrypted. */
+    private fun openWithCipher(sourceFile: File): Pair<InputStream, Cipher?> {
         val bufferedFileIn = BufferedInputStream(FileInputStream(sourceFile), IO_BUFFER_SIZE)
         try {
             val header = ByteArray(MAGIC_HEADER_V1.size)
             val hasHeader = readExactOrNull(bufferedFileIn, header)
             if (!hasHeader || !isSupportedMagic(header)) {
                 bufferedFileIn.close()
-                return BufferedInputStream(FileInputStream(sourceFile), IO_BUFFER_SIZE)
+                return BufferedInputStream(FileInputStream(sourceFile), IO_BUFFER_SIZE) to null
             }
 
-            return if (header.contentEquals(MAGIC_HEADER_V1)) {
+            val cipher = if (header.contentEquals(MAGIC_HEADER_V1)) {
                 val iv = ByteArray(GCM_IV_LENGTH)
                 if (!readExactOrNull(bufferedFileIn, iv)) {
-                    throw IllegalStateException("Failed to read GCM IV from ${sourceFile.name}")
+                    throw IllegalStateException("Failed to read GCM IV")
                 }
-                val cipher = withMasterKeyRetry { masterKey ->
+                withMasterKeyRetry { masterKey ->
                     Cipher.getInstance(TRANSFORMATION).apply {
                         init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
                     }
                 }
-                CipherInputStream(bufferedFileIn, cipher)
             } else {
-                val (dataCipher, _) = initEnvelopeDecryptCipher(bufferedFileIn)
-                CipherInputStream(bufferedFileIn, dataCipher)
+                initEnvelopeDecryptCipher(bufferedFileIn).first
             }
+            return bufferedFileIn to cipher
         } catch (t: Throwable) {
             try { bufferedFileIn.close() } catch (_: Exception) {}
+            throw t
+        }
+    }
+
+    /** SHA-256 and length of a plaintext. */
+    class ContentDigest(val sha256: ByteArray, val size: Long) {
+        fun matches(other: ContentDigest): Boolean =
+            size == other.size && MessageDigest.isEqual(sha256, other.sha256)
+    }
+
+    fun digestOf(input: InputStream): ContentDigest = digestOf { emit ->
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            emit(buffer, read)
+        }
+    }
+
+    private inline fun digestOf(produce: ((ByteArray, Int) -> Unit) -> Unit): ContentDigest {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        produce { bytes, count ->
+            digest.update(bytes, 0, count)
+            size += count
+        }
+        return ContentDigest(digest.digest(), size)
+    }
+
+    /**
+     * Decrypts [sourceFile] into [output] and fails if the GCM tag does not match. Unlike
+     * [CipherInputStream], a damaged file can never look like a successful, shorter read.
+     */
+    fun decryptVerified(sourceFile: File, output: OutputStream? = null): ContentDigest {
+        val (input, cipher) = openWithCipher(sourceFile)
+        return input.use { stream ->
+            digestOf { emit ->
+                val sink = { bytes: ByteArray, count: Int ->
+                    emit(bytes, count)
+                    output?.write(bytes, 0, count)
+                    Unit
+                }
+                val buffer = ByteArray(IO_BUFFER_SIZE)
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (cipher == null) {
+                        sink(buffer, read)
+                    } else {
+                        cipher.update(buffer, 0, read)?.let { sink(it, it.size) }
+                    }
+                }
+                cipher?.doFinal()?.let { sink(it, it.size) }
+                output?.flush()
+            }
+        }
+    }
+
+    /**
+     * Encrypts, flushes to disk, then decrypts the result and compares it with the source.
+     * On any mismatch the destination is deleted and an exception is thrown, so callers may
+     * remove the original only after this returns.
+     */
+    fun encryptStreamToFileVerified(sourceInput: InputStream, destinationFile: File) {
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            val counting = object : java.io.FilterInputStream(DigestInputStream(sourceInput, digest)) {
+                override fun read(): Int = super.read().also { if (it >= 0) size++ }
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    super.read(b, off, len).also { if (it > 0) size += it }
+            }
+            encryptStreamToFile(counting, destinationFile)
+            FileOutputStream(destinationFile, true).use { it.fd.sync() }
+            val expected = ContentDigest(digest.digest(), size)
+            if (size == 0L || !decryptVerified(destinationFile).matches(expected)) {
+                throw IOException("Encrypted copy does not match the source")
+            }
+        } catch (t: Throwable) {
+            destinationFile.delete()
             throw t
         }
     }

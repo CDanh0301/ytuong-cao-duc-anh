@@ -47,7 +47,9 @@ class CloudAiPrefsDataSource(context: Context) {
             modelName = CloudAiDefaults.DEFAULT_MODEL
         }
         val customEndpoint = prefs.getString(KEY_CUSTOM_ENDPOINT, "") ?: ""
-        val isEnabled = if (proxyBaseUrl.isNotBlank()) {
+        val isEnabled = if (!hasUserConsent()) {
+            false
+        } else if (proxyBaseUrl.isNotBlank()) {
             true
         } else {
             prefs.getBoolean(KEY_ENABLED, apiKey.isNotBlank() || customEndpoint.isNotBlank())
@@ -59,6 +61,15 @@ class CloudAiPrefsDataSource(context: Context) {
             isEnabled = isEnabled,
             proxyBaseUrl = proxyBaseUrl
         )
+    }
+
+    /** Cloud AI stays off until the user accepts the in-app disclosure (Google Play User Data policy). */
+    fun hasUserConsent(): Boolean = prefs.getBoolean(KEY_USER_CONSENT, false)
+
+    fun hasAnsweredConsent(): Boolean = prefs.contains(KEY_USER_CONSENT)
+
+    fun setUserConsent(granted: Boolean) {
+        prefs.edit().putBoolean(KEY_USER_CONSENT, granted).commit()
     }
 
     fun saveConfig(
@@ -81,6 +92,7 @@ class CloudAiPrefsDataSource(context: Context) {
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL_NAME = "gemini_model_name"
         private const val KEY_CUSTOM_ENDPOINT = "custom_endpoint"
+        private const val KEY_USER_CONSENT = "cloud_ai_user_consent"
         private const val KEY_ENABLED = "cloud_ai_enabled"
     }
 }

@@ -73,18 +73,12 @@ class ScreenshotQueueWorker(
 
     override suspend fun getForegroundInfo(): androidx.work.ForegroundInfo {
         val notification = ScreenshotNotificationHelper.getProcessingNotification(context)
-        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            androidx.work.ForegroundInfo(
-                ScreenshotNotificationHelper.NOTIFICATION_PROCESSING_ID,
-                notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            androidx.work.ForegroundInfo(
-                ScreenshotNotificationHelper.NOTIFICATION_PROCESSING_ID,
-                notification
-            )
-        }
+        // Only used below Android 12, where WorkManager runs expedited work in a foreground service.
+        // Android 12+ uses expedited jobs, so no foreground service type or Play declaration is needed.
+        return androidx.work.ForegroundInfo(
+            ScreenshotNotificationHelper.NOTIFICATION_PROCESSING_ID,
+            notification
+        )
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -160,7 +154,11 @@ class ScreenshotQueueWorker(
                 // If Privacy Vault mode is active and screenshot is eligible for auto-vault, seamlessly move and encrypt
                 if (vaultManager.shouldAutoVaultPhoto(item.photoId, item.dateAdded) && !currentFilePath.endsWith(".enc")) {
                     val uriStr = if (currentFilePath.startsWith("content://")) currentFilePath else null
-                    val vaultResult = vaultManager.vaultAndEvictScreenshot(uriStr, currentFilePath, currentFileName)
+                    val vaultResult = if (uriStr != null && vaultManager.isOriginalPendingRemoval(uriStr)) {
+                        vaultManager.findVaultedCopy(uriStr)
+                    } else {
+                        vaultManager.vaultAndEvictScreenshot(uriStr, currentFilePath, currentFileName)
+                    }
                     if (vaultResult != null) {
                         currentFilePath = vaultResult.newFilePath
                         currentFileName = vaultResult.newFileName
@@ -439,7 +437,7 @@ class ScreenshotQueueWorker(
                         )
                     }
                 } catch (e: Exception) {
-                    AppLogger.e("ScreenshotQueueWorker", "Batch embedding failed: ${e.message}", e)
+                    AppLogger.e("ScreenshotQueueWorker", "Batch embedding failed", e)
                     hasCloudUpgradePending = true
                 }
             }
@@ -455,7 +453,7 @@ class ScreenshotQueueWorker(
                 CloudUpgradeWorker.enqueue(context)
             }
         } catch (e: Exception) {
-            AppLogger.e("ScreenshotQueueWorker", "Batch processing failed: ${e.message}", e)
+            AppLogger.e("ScreenshotQueueWorker", "Batch processing failed", e)
         }
     }
 

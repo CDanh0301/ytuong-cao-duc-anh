@@ -1,10 +1,8 @@
 package com.example.test2.security
 
-import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -15,11 +13,13 @@ import com.example.test2.storage.LocalCryptoManager
 import com.example.test2.storage.VaultThumbnailStore
 import com.example.test2.telemetry.PerformanceHolder
 import com.example.test2.util.AppLogger
-import androidx.core.content.ContextCompat
+import com.example.test2.util.PhotoAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -83,6 +83,17 @@ internal object PendingOriginalRemovalStore {
 }
 
 /**
+ * Serializes work on vault files across every [VaultManagerImpl] instance, so the gallery scan and
+ * the background worker can never encrypt the same photo at the same time.
+ */
+internal object VaultFileGuard {
+    val mutex = Mutex()
+
+    /** Sources encrypted by this process; their MediaStore ids cannot have been reused meanwhile. */
+    val sourcesOfThisProcess: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+}
+
+/**
  * Default Android implementation of [IVaultManager] encapsulating AES-256-GCM Privacy Vault
  * encryption, eviction, restoration, and exemption rules via [VaultPrefsDataSource].
  */
@@ -109,11 +120,12 @@ class VaultManagerImpl(context: Context) : IVaultManager {
     override suspend fun prunePendingOriginalRemovals(): Set<String> = withContext(Dispatchers.IO) {
         val current = pendingOriginalRemovals.value
         if (current.isEmpty()) return@withContext current
-        val gone = current.filterNot { mediaStoreRowExists(Uri.parse(it)) }
-        if (gone.isNotEmpty()) {
-            PendingOriginalRemovalStore.update(prefsSource) { it - gone.toSet() }
+        val visible = current.filter { mediaStoreRowExists(Uri.parse(it)) }.toSet()
+        // Without full access a missing row may only be hidden from us: keep it queued.
+        if (PhotoAccess.current(appContext) == PhotoAccess.FULL && visible.size < current.size) {
+            PendingOriginalRemovalStore.update(prefsSource) { it - (current - visible) }
         }
-        pendingOriginalRemovals.value
+        visible
     }
 
     private fun mediaStoreRowExists(uri: Uri): Boolean {
@@ -126,7 +138,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 null
             )?.use { it.moveToFirst() } ?: false
         } catch (e: Exception) {
-            AppLogger.w(TAG, "mediaStoreRowExists failed for $uri", e)
+            AppLogger.w(TAG, "mediaStoreRowExists failed", e)
             // Keep the entry when unsure; the system delete request simply skips missing rows.
             true
         }
@@ -219,12 +231,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
     }
 
     override fun hasVaultStorageAccess(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        return ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+        return PhotoAccess.current(appContext) != PhotoAccess.NONE
     }
 
     override fun shouldOfferMediaManagement(): Boolean {
@@ -259,7 +266,10 @@ class VaultManagerImpl(context: Context) : IVaultManager {
         originalFileName: String
     ): VaultResult? = withContext(Dispatchers.IO) {
         PerformanceHolder.getTracker().traceSuspend("vault_encrypt_file") { trace ->
-            val result = vaultAndEvictScreenshotCore(sourceUriString, sourcePath, originalFileName)
+            val result = VaultFileGuard.mutex.withLock {
+                findExistingCopy(sourceUriString)
+                    ?: vaultAndEvictScreenshotCore(sourceUriString, sourcePath, originalFileName)
+            }
             if (result != null) {
                 trace.putAttribute("is_original_evicted", result.isOriginalEvicted.toString())
                 trace.putMetric("file_size_kb", result.fileSizeBytes / 1024L)
@@ -268,6 +278,98 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             }
             result
         }
+    }
+
+    override suspend fun findVaultedCopy(sourceUriString: String): VaultResult? = withContext(Dispatchers.IO) {
+        VaultFileGuard.mutex.withLock { findExistingCopy(sourceUriString) }
+    }
+
+    private fun photosDir() = File(appContext.filesDir, "photos")
+
+    /** The current encrypted copy of [sourceUriString], only if it still holds the same content. */
+    private fun findExistingCopy(sourceUriString: String?): VaultResult? {
+        if (sourceUriString == null) return null
+        val copies = prefsSource.getVaultedCopies()
+        val file = copies[sourceUriString]?.let { File(photosDir(), it) } ?: return null
+        val uri = Uri.parse(sourceUriString)
+        return try {
+            val stillValid = file.isFile && if (mediaStoreRowExists(uri)) {
+                val source = appContext.contentResolver.openInputStream(uri)?.use { LocalCryptoManager.digestOf(it) }
+                source != null && LocalCryptoManager.decryptVerified(file).matches(source)
+            } else {
+                sourceUriString in VaultFileGuard.sourcesOfThisProcess
+            }
+            if (!stillValid) {
+                prefsSource.saveVaultedCopies(copies - sourceUriString)
+                return null
+            }
+            val originalExists = mediaStoreRowExists(uri)
+            if (originalExists) PendingOriginalRemovalStore.update(prefsSource) { it + sourceUriString }
+            VaultResult(file.absolutePath, file.name, file.length(), isOriginalEvicted = !originalExists)
+        } catch (e: Exception) {
+            AppLogger.w(TAG, "Existing vault copy could not be verified", e)
+            null
+        }
+    }
+
+    private fun rememberCopy(sourceUriString: String, fileName: String) {
+        VaultFileGuard.sourcesOfThisProcess.add(sourceUriString)
+        val pending = pendingOriginalRemovals.value
+        val kept = prefsSource.getVaultedCopies().filter { (source, name) ->
+            File(photosDir(), name).exists() &&
+                (source in pending || source in VaultFileGuard.sourcesOfThisProcess)
+        }
+        prefsSource.saveVaultedCopies(kept + (sourceUriString to fileName))
+    }
+
+    override suspend fun removeDuplicateCopies(referencedPaths: Set<String>): Int = withContext(Dispatchers.IO) {
+        VaultFileGuard.mutex.withLock {
+            val files = photosDir().listFiles()?.filter { it.isFile && it.name.endsWith(".enc") }.orEmpty()
+            val referencedNames = referencedPaths.mapTo(HashSet()) { it.substringAfterLast('/') } +
+                prefsSource.getVaultedCopies().values
+            val (referenced, unreferenced) = files.partition { it.name in referencedNames }
+            // A young file may belong to a photo whose record is still being written.
+            val newestAllowed = System.currentTimeMillis() - DUPLICATE_MIN_AGE_MS
+            var removed = 0
+            for (candidate in unreferenced) {
+                if (candidate.lastModified() > newestAllowed) continue
+                try {
+                    val digest = LocalCryptoManager.decryptVerified(candidate)
+                    val hasTwin = referenced.any {
+                        it.length() == candidate.length() && it.exists() &&
+                            LocalCryptoManager.decryptVerified(it).matches(digest)
+                    } || hasPublicTwin(digest)
+                    if (hasTwin && candidate.delete()) {
+                        thumbnailStore.deleteThumbnailFor(candidate.absolutePath)
+                        removed++
+                    }
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "Unreferenced vault file kept", e)
+                }
+            }
+            removed
+        }
+    }
+
+    /** True when a public photo that is not about to be removed has exactly this content. */
+    private fun hasPublicTwin(digest: LocalCryptoManager.ContentDigest): Boolean {
+        val pending = pendingOriginalRemovals.value
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        appContext.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.Images.Media._ID),
+            "${MediaStore.Images.Media.SIZE} = ?",
+            arrayOf(digest.size.toString()),
+            null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
+                if (uri.toString() in pending) continue
+                val twin = appContext.contentResolver.openInputStream(uri)?.use { LocalCryptoManager.digestOf(it) }
+                if (twin != null && twin.matches(digest)) return true
+            }
+        }
+        return false
     }
 
     private fun vaultAndEvictScreenshotCore(
@@ -295,12 +397,12 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             val streamOpened = try {
                 if (sourceUri != null) {
                     appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
-                        LocalCryptoManager.encryptStreamToFile(input, targetFile)
+                        LocalCryptoManager.encryptStreamToFileVerified(input, targetFile)
                         true
                     } ?: false
                 } else false
             } catch (e: Exception) {
-                AppLogger.w(TAG, "URI stream encryption failed for $sourceUri, trying direct path", e)
+                AppLogger.w(TAG, "URI stream encryption failed, trying direct path", e)
                 false
             }
 
@@ -310,7 +412,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 val directFile = File(sourcePath)
                 if (directFile.exists() && directFile.canRead()) {
                     FileInputStream(directFile).use { input ->
-                        LocalCryptoManager.encryptStreamToFile(input, targetFile)
+                        LocalCryptoManager.encryptStreamToFileVerified(input, targetFile)
                     }
                     true
                 } else {
@@ -323,7 +425,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                     try {
                         targetFile.delete()
                     } catch (e: Exception) {
-                        AppLogger.w(TAG, "Failed to delete incomplete vault file ${targetFile.name}", e)
+                        AppLogger.w(TAG, "Failed to delete incomplete vault file", e)
                     }
                 }
                 return null
@@ -333,8 +435,10 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             try {
                 thumbnailStore.generateThumbnailFromEncryptedFile(targetFile)
             } catch (e: Exception) {
-                AppLogger.w(TAG, "Thumbnail pre-generation skipped for ${targetFile.name}", e)
+                AppLogger.w(TAG, "Thumbnail pre-generation skipped", e)
             }
+
+            if (sourceUriString != null) rememberCopy(sourceUriString, uniqueName)
 
             // Best-effort direct removal (succeeds for media this app owns or on legacy storage).
             // Without "All files access", originals owned by SystemUI on Android 11+ are queued
@@ -352,7 +456,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                                 originalEvicted = true
                             }
                         } catch (e: Exception) {
-                            AppLogger.w(TAG, "contentResolver.delete failed for $sourceUri", e)
+                            AppLogger.w(TAG, "contentResolver.delete failed", e)
                         }
                     }
 
@@ -369,7 +473,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                                     null
                                 ) { _, _ -> }
                             } catch (e: Exception) {
-                                AppLogger.w(TAG, "MediaScannerConnection.scanFile failed for $resolvedPath", e)
+                                AppLogger.w(TAG, "MediaScannerConnection.scanFile failed", e)
                             }
                         }
                     }
@@ -383,7 +487,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                         AppLogger.w(TAG, "notifyChange failed during eviction", e)
                     }
                 } catch (e: Exception) {
-                    AppLogger.w(TAG, "Error during original eviction for $originalFileName", e)
+                    AppLogger.w(TAG, "Error during original eviction", e)
                 } finally {
                     endInternalEviction()
                 }
@@ -392,7 +496,6 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             if (!originalEvicted &&
                 sourceUriString != null &&
                 sourceUri != null &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 mediaStoreRowExists(sourceUri)
             ) {
                 PendingOriginalRemovalStore.update(prefsSource) { it + sourceUriString }
@@ -405,7 +508,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 isOriginalEvicted = originalEvicted
             )
         } catch (e: Exception) {
-            AppLogger.e(TAG, "vaultAndEvictScreenshot failed for $originalFileName", e)
+            AppLogger.e(TAG, "vaultAndEvictScreenshot failed", e)
             null
         }
     }
@@ -429,7 +532,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 } else null
             }
         } catch (e: Exception) {
-            AppLogger.w(TAG, "resolvePhysicalPath failed for $sourceUri", e)
+            AppLogger.w(TAG, "resolvePhysicalPath failed", e)
             null
         }
     }
@@ -441,12 +544,14 @@ class VaultManagerImpl(context: Context) : IVaultManager {
         markExemptOnRestore: Boolean
     ): RestoreResult? = withContext(Dispatchers.IO) {
         PerformanceHolder.getTracker().traceSuspend("vault_restore_file") { trace ->
-            val result = restoreAndEvictScreenshotCore(
-                vaultedFilePath = vaultedFilePath,
-                originalFileName = originalFileName,
-                originalDateAddedMillis = originalDateAddedMillis,
-                markExemptOnRestore = markExemptOnRestore
-            )
+            val result = VaultFileGuard.mutex.withLock {
+                restoreAndEvictScreenshotCore(
+                    vaultedFilePath = vaultedFilePath,
+                    originalFileName = originalFileName,
+                    originalDateAddedMillis = originalDateAddedMillis,
+                    markExemptOnRestore = markExemptOnRestore
+                )
+            }
             if (result != null) {
                 trace.putAttribute("outcome", "success")
                 trace.putMetric("file_size_kb", result.fileSizeBytes / 1024L)
@@ -467,7 +572,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
             val vaultedFile = File(vaultedFilePath)
             val vaultedFileSize = vaultedFile.length()
             if (!vaultedFile.exists() || !vaultedFile.canRead() || vaultedFileSize == 0L) {
-                AppLogger.w(TAG, "restoreAndEvictScreenshot missing/empty vaulted file: $vaultedFilePath")
+                AppLogger.w(TAG, "restoreAndEvictScreenshot missing/empty vaulted file:")
                 return null
             }
 
@@ -497,16 +602,14 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 put(MediaStore.Images.Media.DATE_TAKEN, resolvedOriginalMillis)
                 put(MediaStore.Images.Media.DATE_ADDED, timestampSec)
                 put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Screenshots")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Screenshots")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
             }
 
             val contentResolver = appContext.contentResolver
             val insertedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
             if (insertedUri == null) {
-                AppLogger.w(TAG, "restoreAndEvictScreenshot MediaStore.insert returned null for $finalCleanName")
+                AppLogger.w(TAG, "restoreAndEvictScreenshot MediaStore.insert returned null")
                 return null
             }
 
@@ -521,35 +624,31 @@ class VaultManagerImpl(context: Context) : IVaultManager {
 
             var writeSuccess = false
             try {
-                contentResolver.openOutputStream(insertedUri)?.use { outputStream ->
-                    LocalCryptoManager.openDecryptedInputStream(vaultedFile).use { inputStream ->
-                        inputStream.copyTo(outputStream)
-                        outputStream.flush()
-                    }
-                    writeSuccess = true
+                // The encrypted copy is deleted only after the public file is proven identical to it.
+                val expected = contentResolver.openOutputStream(insertedUri)?.use { outputStream ->
+                    LocalCryptoManager.decryptVerified(vaultedFile, outputStream)
+                }
+                val actual = contentResolver.openInputStream(insertedUri)?.use { LocalCryptoManager.digestOf(it) }
+                if (expected != null && actual != null && expected.size > 0L && expected.matches(actual)) {
+                    val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                    writeSuccess = contentResolver.update(insertedUri, publish, null, null) > 0
                 }
             } catch (e: Exception) {
-                AppLogger.e(TAG, "restoreAndEvictScreenshot write failed for $finalCleanName ($insertedUri)", e)
+                AppLogger.e(TAG, "restoreAndEvictScreenshot write failed", e)
                 writeSuccess = false
             }
 
             if (!writeSuccess) {
-                AppLogger.w(TAG, "restoreAndEvictScreenshot !writeSuccess for $finalCleanName, deleting pending $insertedUri")
+                AppLogger.w(TAG, "restoreAndEvictScreenshot !writeSuccess, deleting pending row")
                 if (markExemptOnRestore && preParsedId > 0L) {
                     clearRestoredExempt("device_$preParsedId")
                 }
                 try {
                     contentResolver.delete(insertedUri, null, null)
                 } catch (e: Exception) {
-                    AppLogger.w(TAG, "Failed deleting pending MediaStore row $insertedUri", e)
+                    AppLogger.w(TAG, "Failed deleting pending MediaStore row", e)
                 }
                 return null
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                contentValues.clear()
-                contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(insertedUri, contentValues, null, null)
             }
 
             var newMediaId = -1L
@@ -578,7 +677,7 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                     }
                 }
             } catch (e: Exception) {
-                AppLogger.w(TAG, "Query after restore failed for $insertedUri", e)
+                AppLogger.w(TAG, "Query after restore failed", e)
             }
 
             if (newMediaId <= 0L) {
@@ -597,25 +696,23 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 try {
                     File(resolvedDataPath).setLastModified(resolvedOriginalMillis)
                 } catch (e: Exception) {
-                    AppLogger.w(TAG, "setLastModified failed for $resolvedDataPath", e)
+                    AppLogger.w(TAG, "setLastModified failed", e)
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    val syncTimeValues = ContentValues().apply {
-                        put(MediaStore.Images.Media.DATE_TAKEN, resolvedOriginalMillis)
-                        put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
-                    }
-                    contentResolver.update(insertedUri, syncTimeValues, null, null)
-                } catch (e: Exception) {
-                    AppLogger.w(TAG, "Timestamp sync update failed for $insertedUri", e)
+            try {
+                val syncTimeValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.DATE_TAKEN, resolvedOriginalMillis)
+                    put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
                 }
+                contentResolver.update(insertedUri, syncTimeValues, null, null)
+            } catch (e: Exception) {
+                AppLogger.w(TAG, "Timestamp sync update failed", e)
             }
 
             try {
                 vaultedFile.delete()
             } catch (e: Exception) {
-                AppLogger.w(TAG, "Failed deleting vaulted file $vaultedFilePath", e)
+                AppLogger.w(TAG, "Failed deleting vaulted file", e)
             }
             thumbnailStore.deleteThumbnailFor(vaultedFilePath)
 
@@ -627,13 +724,14 @@ class VaultManagerImpl(context: Context) : IVaultManager {
                 newMediaId = newMediaId
             )
         } catch (e: Exception) {
-            AppLogger.e(TAG, "restoreAndEvictScreenshot failed for $vaultedFilePath", e)
+            AppLogger.e(TAG, "restoreAndEvictScreenshot failed", e)
             return null
         }
     }
 
     companion object {
         private const val TAG = "VaultManagerImpl"
+        private const val DUPLICATE_MIN_AGE_MS = 10 * 60 * 1000L
 
         fun sanitizeRestoreFileNameCore(
             rawTitle: String,

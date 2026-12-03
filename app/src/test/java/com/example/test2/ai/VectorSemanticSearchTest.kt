@@ -11,6 +11,17 @@ import java.util.Calendar
 
 class VectorSemanticSearchTest {
 
+    @org.junit.Before
+    fun useTestKey() {
+        com.example.test2.storage.LocalCryptoManager.masterKeyOverrideForTests =
+            javax.crypto.spec.SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+    }
+
+    @org.junit.After
+    fun clearTestKey() {
+        com.example.test2.storage.LocalCryptoManager.masterKeyOverrideForTests = null
+    }
+
     @Test
     fun testVectorGenerationAndNormalization() {
         val vector = VectorSemanticSearchEngine.generateEmbedding(

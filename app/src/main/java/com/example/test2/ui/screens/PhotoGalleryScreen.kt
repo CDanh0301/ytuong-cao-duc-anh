@@ -125,6 +125,9 @@ fun PhotoGalleryScreen(
     displayMode: GalleryDisplayMode = GalleryDisplayMode.BIG_PREVIEW,
     onDisplayModeChange: (GalleryDisplayMode) -> Unit = {},
     onRequestPermission: () -> Unit,
+    isPhotoAccessLimited: Boolean = false,
+    onSelectMorePhotos: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
     onPhotoClick: (Photo) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleFavoriteFilter: () -> Unit,
@@ -241,7 +244,7 @@ fun PhotoGalleryScreen(
                                 )
                             }
 
-                            if (!hasStoragePermission) {
+                            if (!hasStoragePermission || isPhotoAccessLimited) {
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
@@ -271,7 +274,7 @@ fun PhotoGalleryScreen(
                 },
                 placeholder = {
                     Text(
-                        if (accountTier.isPro) "Tìm kiếm theo ý nghĩa (vd: cây cối, xe cộ, thuốc, tivi)..." else "Tìm kiếm ảnh & văn bản OCR (Nâng cấp Pro để bật tìm kiếm ngữ nghĩa)...",
+                        if (accountTier.isPro) "Tìm kiếm theo ý nghĩa (vd: cây cối, xe cộ, thuốc, tivi)..." else "Tìm kiếm ảnh và chữ trong ảnh...",
                         fontSize = 13.sp,
                         color = AppColors.WarmMutedText,
                         maxLines = 1,
@@ -358,7 +361,8 @@ fun PhotoGalleryScreen(
                             color = AppColors.PlumMuted
                         )
                     }
-                } else {
+                } else if (com.example.test2.BuildConfig.DEBUG) {
+                    // Pro is not sold yet: only developers see this entry point.
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
@@ -579,7 +583,7 @@ fun PhotoGalleryScreen(
                             color = AppColors.OchreGoldDark
                         )
                         Text(
-                            text = "Bạn đã dùng hết ${accountTier.aiScansQuota} lượt AI thông minh tháng này. Nâng cấp Pro để tiếp tục tự động hóa không giới hạn!",
+                            text = "Bạn đã dùng hết ${accountTier.aiScansQuota} lượt AI thông minh tháng này. Ảnh mới vẫn được phân tích trên máy.",
                             fontSize = 11.5.sp,
                             color = AppColors.OchreGoldDark.copy(alpha = 0.85f),
                             lineHeight = 15.sp
@@ -590,7 +594,7 @@ fun PhotoGalleryScreen(
         }
 
         // Permission Prompt Banner
-        if (!hasStoragePermission) {
+        if (!hasStoragePermission || isPhotoAccessLimited) {
             OutlinedCard(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.outlinedCardColors(containerColor = AppColors.SurfaceAlabaster),
@@ -620,25 +624,30 @@ fun PhotoGalleryScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Tự động tải ảnh từ thiết bị",
+                            text = if (isPhotoAccessLimited) "Đang truy cập một số ảnh" else "Tự động tải ảnh từ thiết bị",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = AppColors.DeepPineText
                         )
                         Text(
-                            text = "Cấp quyền để tự động tải và sắp xếp tất cả ảnh trên thiết bị của bạn mà không cần chọn từng ảnh một.",
+                            text = if (isPhotoAccessLimited) "MemoCap chỉ thấy những ảnh bạn đã chọn, nên ảnh chụp màn hình mới sẽ không tự xuất hiện." else "Cấp quyền để tự động tải và sắp xếp tất cả ảnh trên thiết bị của bạn mà không cần chọn từng ảnh một.",
                             fontSize = 12.sp,
                             color = AppColors.WarmTaupeText,
                             lineHeight = 16.sp
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
-                            onClick = onRequestPermission,
+                            onClick = if (isPhotoAccessLimited) onSelectMorePhotos else onRequestPermission,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.ForestTeal),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Text("Cho phép truy cập", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (isPhotoAccessLimited) "Chọn thêm ảnh" else "Cho phép truy cập", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (isPhotoAccessLimited) {
+                            TextButton(onClick = onOpenAppSettings) {
+                                Text("Cho phép tất cả trong Cài đặt", fontSize = 12.sp, color = AppColors.ForestTeal)
+                            }
                         }
                     }
                 }

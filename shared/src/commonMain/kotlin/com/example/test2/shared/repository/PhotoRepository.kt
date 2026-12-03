@@ -80,6 +80,10 @@ class PhotoRepository(
     private val _photos = MutableStateFlow<List<Photo>>(emptyList())
     override val photos: StateFlow<List<Photo>> = _photos.asStateFlow()
 
+    private val hiddenPhotos = MutableStateFlow<List<Photo>>(emptyList())
+    override val hiddenPhotoIds: Set<String>
+        get() = hiddenPhotos.value.mapTo(mutableSetOf()) { it.id }
+
     private val _folders = MutableStateFlow<List<Folder>>(emptyList())
     override val folders: StateFlow<List<Folder>> = _folders.asStateFlow()
 
@@ -163,6 +167,8 @@ class PhotoRepository(
                         val migratedIntent = if (photo.detectedIntent == "TASK") "READING" else photo.detectedIntent
                         photo.copy(categoryIds = migratedCats, detectedIntent = migratedIntent)
                     }.sortedWith(chronologicalDescComparator)
+
+                    hiddenPhotos.value = appData.hiddenPhotos
 
                     val legacyFolderNames = mapOf(
                         "folder_camera" to "Cuộn camera",
@@ -293,7 +299,8 @@ class PhotoRepository(
                 folders = _folders.value,
                 categories = _categories.value,
                 accountTier = _accountTier.value,
-                agingSettings = _agingSettings.value
+                agingSettings = _agingSettings.value,
+                hiddenPhotos = hiddenPhotos.value
             )
             try {
                 val encoded = json.encodeToString(AppData.serializer(), appData)
@@ -633,9 +640,13 @@ class PhotoRepository(
     }
 
     // Sync device scanned photos and folders
-    override fun syncDevicePhotos(scannedPhotos: List<Photo>, scannedFolders: List<Folder>): List<Photo> {
+    override fun syncDevicePhotos(
+        scannedPhotos: List<Photo>,
+        scannedFolders: List<Folder>,
+        isLimitedAccess: Boolean
+    ): List<Photo> {
         val existingPhotoMap = _photos.value.associateBy { it.filePath }
-        val existingById = _photos.value.associateBy { it.id }
+        val existingById = (hiddenPhotos.value + _photos.value).associateBy { it.id }
         val existingFolderMap = _folders.value.associateBy { it.name.lowercase() }
 
         val newFolders = _folders.value.toMutableList()
@@ -722,10 +733,11 @@ class PhotoRepository(
 
         val sortedMerged = mergedPhotos.sortedWith(chronologicalDescComparator)
         val keptIds = sortedMerged.map { it.id }.toSet()
-        val removedPhotos = _photos.value.filter { it.id !in keptIds }
+        val unseenPhotos = (hiddenPhotos.value + _photos.value).distinctBy { it.id }.filter { it.id !in keptIds }
+        hiddenPhotos.value = if (isLimitedAccess) unseenPhotos else emptyList()
         _photos.value = sortedMerged
         persistData()
-        return removedPhotos
+        return if (isLimitedAccess) emptyList() else unseenPhotos
     }
 
 
@@ -923,6 +935,13 @@ class PhotoRepository(
             }
         }
 
+        hiddenPhotos.value = hiddenPhotos.value.map { photo ->
+            if (categoryId in photo.categoryIds) {
+                photo.copy(categoryIds = photo.categoryIds - categoryId, isCategoryUserModified = true)
+            } else {
+                photo
+            }
+        }
         _categories.value = _categories.value.filterNot { it.id == categoryId }
 
         if (_currentFilter.value.categoryId == categoryId) {

@@ -3,6 +3,7 @@ package com.example.test2.services
 import android.content.Context
 import com.example.test2.PhotoApp
 import com.example.test2.data.local.prefs.AgingPrefsDataSource
+import com.example.test2.data.local.prefs.PhotoAccessPrefsDataSource
 import com.example.test2.di.AppModule
 import com.example.test2.di.AppViewModelFactory
 import com.example.test2.notifications.ScreenshotNotificationHelper
@@ -63,7 +64,8 @@ object AgingMonitorManager {
         if (AppViewModelFactory.hasStoragePermission(appContext)) {
             val scanResult = DeviceMediaScanner(appContext).scanDeviceImages()
             if (scanResult.scanSucceeded) {
-                val removed = repo.syncDevicePhotos(scanResult.photos, scanResult.folders)
+                val removed = repo.syncDevicePhotos(scanResult.photos, scanResult.folders, scanResult.isLimitedAccess)
+                PhotoAccessPrefsDataSource(appContext).setHiddenPhotoIds(repo.hiddenPhotoIds)
                 if (removed.isNotEmpty()) {
                     val queueDao = AppModule.provideScreenshotQueueDao(AppModule.provideAppDatabaseHelper(appContext))
                     removed.forEach { queueDao.purgePhotoData(it.id) }

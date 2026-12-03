@@ -32,15 +32,15 @@ object ImageDecoder {
         try {
             decodeInternal(context, path, maxPixels)
         } catch (oom: OutOfMemoryError) {
-            AppLogger.w("ImageDecoder", "OOM decoding $path with maxPixels=$maxPixels, retrying with half", oom)
+            AppLogger.w("ImageDecoder", "OOM decoding with maxPixels=$maxPixels, retrying with half", oom)
             try {
                 decodeInternal(context, path, maxPixels / 2)
             } catch (secondOom: OutOfMemoryError) {
-                AppLogger.e("ImageDecoder", "Failed to decode $path after OOM retry", secondOom)
+                AppLogger.e("ImageDecoder", "Failed to decode after OOM retry", secondOom)
                 null
             }
         } catch (e: Exception) {
-            AppLogger.e("ImageDecoder", "Error decoding image at $path: ${e.message}", e)
+            AppLogger.e("ImageDecoder", "Error decoding image", e)
             null
         }
     }
@@ -71,13 +71,13 @@ object ImageDecoder {
         // 1. Measure dimensions
         val bounds = measureBounds(context, path)
         if (bounds == null) {
-            AppLogger.e("ImageDecoder", "measureBounds returned null for $path")
+            AppLogger.e("ImageDecoder", "measureBounds returned null")
             return null
         }
         val origW = bounds.first
         val origH = bounds.second
         if (origW <= 0 || origH <= 0) {
-            AppLogger.e("ImageDecoder", "measureBounds origW/origH invalid ($origW x $origH) for $path")
+            AppLogger.e("ImageDecoder", "measureBounds origW/origH invalid ($origW x $origH)")
             return null
         }
 
@@ -94,7 +94,7 @@ object ImageDecoder {
             BitmapFactory.decodeStream(stream, null, options)
         }
         if (decodedBitmap == null) {
-            AppLogger.e("ImageDecoder", "decodeStream returned null for $path with sampleSize=$sampleSize")
+            AppLogger.e("ImageDecoder", "decodeStream returned null with sampleSize=$sampleSize")
             return null
         }
 
@@ -111,7 +111,7 @@ object ImageDecoder {
     private fun decodeEncryptedInternal(sourceFile: File, path: String, maxPixels: Int): Decoded? {
         val decryptedBytes = LocalCryptoManager.readDecryptedBytes(sourceFile)
         if (decryptedBytes.isEmpty()) {
-            AppLogger.e("ImageDecoder", "Encrypted file decrypted to empty bytes for $path")
+            AppLogger.e("ImageDecoder", "Encrypted file decrypted to empty bytes")
             return null
         }
 
@@ -135,7 +135,7 @@ object ImageDecoder {
         val origW = boundsOpts.outWidth
         val origH = boundsOpts.outHeight
         if (origW <= 0 || origH <= 0) {
-            AppLogger.e("ImageDecoder", "Encrypted measureBounds invalid ($origW x $origH) for $path")
+            AppLogger.e("ImageDecoder", "Encrypted measureBounds invalid ($origW x $origH)")
             return null
         }
 
@@ -146,7 +146,7 @@ object ImageDecoder {
         }
         val decodedBitmap = BitmapFactory.decodeByteArray(decryptedBytes, 0, decryptedBytes.size, decodeOpts)
         if (decodedBitmap == null) {
-            AppLogger.e("ImageDecoder", "decodeByteArray returned null for $path with sampleSize=$sampleSize")
+            AppLogger.e("ImageDecoder", "decodeByteArray returned null with sampleSize=$sampleSize")
             return null
         }
 
@@ -199,12 +199,12 @@ object ImageDecoder {
                 BitmapFactory.decodeStream(it, null, options)
             }
         } catch (e: Exception) {
-            AppLogger.e("ImageDecoder", "measureBounds exception for $path: ${e.message}", e)
+            AppLogger.e("ImageDecoder", "measureBounds exception", e)
             return null
         }
 
         if (options.outWidth <= 0 || options.outHeight <= 0) {
-            AppLogger.e("ImageDecoder", "measureBounds invalid dimensions (${options.outWidth} x ${options.outHeight}) for $path")
+            AppLogger.e("ImageDecoder", "measureBounds invalid dimensions (${options.outWidth} x ${options.outHeight})")
             return null
         }
         return Pair(options.outWidth, options.outHeight)
@@ -249,7 +249,7 @@ object ImageDecoder {
                 context.contentResolver.openInputStream(Uri.fromFile(file))
             }
         } catch (e: Exception) {
-            AppLogger.e("ImageDecoder", "openStream failed for $path: ${e.message}", e)
+            AppLogger.e("ImageDecoder", "openStream failed", e)
             null
         }
     }
